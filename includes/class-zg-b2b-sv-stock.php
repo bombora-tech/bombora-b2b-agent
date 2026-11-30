@@ -50,6 +50,7 @@ class ZG_B2B_SV_Stock {
 		add_filter( 'woocommerce_webhook_should_deliver', array( __CLASS__, 'block_ef_webhook' ), 20, 3 );
 		add_action( 'admin_init', array( __CLASS__, 'migrate_shipping_titles' ) );
 		add_action( 'admin_init', array( __CLASS__, 'migrate_child_dates' ) );
+		add_action( 'admin_init', array( __CLASS__, 'migrate_totals' ) );
 		// Seznam objednávek ve WooCommerce: objednávka lihovin u původní objednávky.
 		add_action( 'manage_woocommerce_page_wc-orders_custom_column', array( __CLASS__, 'admin_list_column' ), 20, 2 );
 		add_action( 'manage_shop_order_posts_custom_column', array( __CLASS__, 'admin_list_legacy_column' ), 20, 2 );
@@ -303,12 +304,12 @@ class ZG_B2B_SV_Stock {
 			}
 		}
 
-		$child->calculate_totals( false );
 		// Datum jako původní objednávka (+1 s) → v seznamech objednávek je hned u ní.
 		if ( $order->get_date_created() ) {
 			$child->set_date_created( $order->get_date_created()->getTimestamp() + 1 );
 		}
-		$child->save(); // nejdřív jako „pending“
+		self::recalc( $child ); // DPH + celkem (uloží jako „pending“)
+		$child->save();
 		// Sklad už odečetla původní objednávka – podobjednávka ho nesmí odečíst znovu.
 		$child->get_data_store()->set_stock_reduced( $child->get_id(), true );
 		$child = wc_get_order( $child->get_id() );
@@ -319,7 +320,7 @@ class ZG_B2B_SV_Stock {
 		$child->save();
 		$child->add_order_note( 'S&V STOCK: lihoviny oddělené z objednávky #' . $order->get_order_number() . ' (' . implode( ', ', $names ) . ').' . ( $order->get_date_paid() ? ' Uhrazeno v rámci původní objednávky.' : '' ) );
 
-		$order->calculate_totals( false );
+		self::recalc( $order );
 		$order->update_meta_data( '_zg_sv_child', $child->get_id() );
 		$order->save();
 		$order->add_order_note( 'S&V STOCK: lihoviny přesunuty do objednávky #' . $child->get_order_number() . ' (' . implode( ', ', $names ) . ').' );
@@ -388,7 +389,7 @@ class ZG_B2B_SV_Stock {
 			$s->set_taxes( $ship['taxes'] );
 			$parent->add_item( $s );
 		}
-		$parent->calculate_totals( false );
+		self::recalc( $parent );
 		$parent->delete_meta_data( '_zg_sv_child' );
 		$parent->save();
 
@@ -410,6 +411,61 @@ class ZG_B2B_SV_Stock {
 
 		self::resync_parent( $parent );
 		return $parent;
+	}
+
+	/**
+	 * Přepočet částek objednávky po přesunu položek.
+	 *
+	 * calculate_totals( false ) sám nepřepočítá DPH objednávky (cart_tax, shipping_tax,
+	 * řádky daně) – celkem by pak obsahovalo DPH ještě z doby před rozdělením.
+	 * update_taxes() sečte DPH z položek a dopravy (sazby ani ceny položek nemění,
+	 * nezávisí na adrese) a objednávku uloží; calculate_totals( false ) pak spočítá celkem.
+	 */
+	public static function recalc( WC_Order $order ) {
+		$order->update_taxes();
+		$order->calculate_totals( false );
+	}
+
+	/** Přepočítat obě části rozdělené objednávky; vrací [ ID => [ staré, nové ] ] u změněných. */
+	public static function recalc_pair( WC_Order $order ) {
+		$parent  = self::is_sv_order( $order ) ? self::parent( $order ) : $order;
+		$child   = $parent ? self::child( $parent ) : null;
+		$changed = array();
+		foreach ( array_filter( array( $parent, $child ) ) as $o ) {
+			$old = (float) $o->get_total();
+			self::recalc( $o );
+			$o->save();
+			if ( abs( $old - (float) $o->get_total() ) > 0.004 ) {
+				$changed[ $o->get_id() ] = array( $old, (float) $o->get_total() );
+				$o->add_order_note( 'S&V STOCK: částky přepočítány po rozdělení – celkem ' . wc_format_decimal( $old, 2 ) . ' → ' . wc_format_decimal( $o->get_total(), 2 ) . ' ' . $o->get_currency() . '.' );
+			}
+		}
+		if ( $parent && isset( $changed[ $parent->get_id() ] ) ) {
+			self::resync_parent( $parent );
+		}
+		return $changed;
+	}
+
+	/** Jednorázově: opravit částky objednávek rozdělených před verzí 1.25.3 (DPH zůstávala v původní objednávce). */
+	public static function migrate_totals() {
+		if ( get_option( 'zg_b2b_sv_totals_fixed' ) || ! current_user_can( 'edit_shop_orders' ) ) {
+			return;
+		}
+		update_option( 'zg_b2b_sv_totals_fixed', 1, false );
+		$ids = wc_get_orders(
+			array(
+				'limit'      => -1,
+				'return'     => 'ids',
+				'status'     => 'any',
+				'meta_query' => array( array( 'key' => '_zg_sv_child', 'compare' => 'EXISTS' ) ), // phpcs:ignore WordPress.DB.SlowDBQuery
+			)
+		);
+		foreach ( $ids as $id ) {
+			$o = wc_get_order( $id );
+			if ( $o && self::child( $o ) ) {
+				self::recalc_pair( $o );
+			}
+		}
 	}
 
 	private static function first_shipping( WC_Order $order ) {
@@ -461,7 +517,7 @@ class ZG_B2B_SV_Stock {
 				if ( $src ) {
 					$child->add_item( self::free_shipping_copy( $src ) );
 				}
-				$child->calculate_totals( false );
+				self::recalc( $child );
 				$child->save();
 				break;
 			}
@@ -1148,6 +1204,7 @@ class ZG_B2B_SV_Stock {
 			$child = $order->get_meta( '_zg_sv_child' ) ? wc_get_order( $order->get_meta( '_zg_sv_child' ) ) : null;
 			if ( $child ) {
 				echo '<p>Lihoviny jsou v objednávce <a href="' . esc_url( $child->get_edit_order_url() ) . '"><strong>#' . esc_html( $child->get_order_number() ) . '</strong></a>.</p>';
+				echo '<p>' . self::link( $order, 'recalc', 'Přepočítat částky obou objednávek' ) . '</p>';
 				return;
 			}
 			$sv = self::sv_items( $order );
@@ -1175,6 +1232,7 @@ class ZG_B2B_SV_Stock {
 		$parent = $order->get_meta( '_zg_sv_parent' ) ? wc_get_order( $order->get_meta( '_zg_sv_parent' ) ) : null;
 		if ( $parent ) {
 			echo '<p>Odděleno z objednávky <a href="' . esc_url( $parent->get_edit_order_url() ) . '">#' . esc_html( $parent->get_order_number() ) . '</a>. Plugin Eurofaktura.cz tuto objednávku nedostává.</p>';
+			echo '<p>' . self::link( $order, 'recalc', 'Přepočítat částky obou objednávek' ) . '</p>';
 		}
 		echo '<p>' . str_replace( '<a ', '<a onclick="return confirm(\'Opravdu vrátit lihoviny – fakturovat bude Bombora group?\')" ', self::link( $order, 'merge', $parent ? 'Vrátit do původní objednávky' : 'Zrušit označení S&V' ) ) . '</p>';
 		echo '<p class="description">' . ( $parent ? 'Lihoviny se vrátí do #' . esc_html( $parent->get_order_number() ) . ' (fakturuje Bombora), tato objednávka půjde do koše. ' : 'Objednávku pak fakturuje Bombora přes Eurofakturu. ' ) . 'Vystavenou fakturu pro S&amp;V je pak potřeba stornovat ručně.</p>';
@@ -1261,6 +1319,10 @@ class ZG_B2B_SV_Stock {
 				$order->add_order_note( 'S&V STOCK: ' . $r->get_error_message() );
 			} else {
 				$back = $r->get_edit_order_url();
+			}
+		} elseif ( 'recalc' === $do ) {
+			if ( ! self::recalc_pair( $order ) ) {
+				$order->add_order_note( 'S&V STOCK: přepočet částek – beze změny, částky už sedí.' );
 			}
 		} elseif ( 'efinv' === $do ) {
 			self::create_ef_invoice( $order );

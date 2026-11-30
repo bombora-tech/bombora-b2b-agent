@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.25.3] - 2026-11-30
+
+### Opraveno
+- S&V STOCK – rozdělení objednávky: po přesunu lihovin se obě objednávky přepočítají včetně DPH. Dříve `calculate_totals( false )` nepřepočítalo DPH objednávky, takže původní objednávka měla v celkové částce i DPH za lihoviny a objednávka lihovin byla bez DPH. Totéž při „Vrátit do původní objednávky“.
+- Jednorázově se při první návštěvě administrace přepočítají už dříve rozdělené objednávky (do poznámky objednávky se zapíše stará → nová částka, původní objednávka se znovu synchronizuje s Eurofakturou).
+
+### Přidáno
+- Tlačítko „Přepočítat částky obou objednávek“ v boxu S&V STOCK u původní objednávky i u objednávky lihovin.
+
 ## [1.25.2] - 2026-11-30
 
 ### Změněno
