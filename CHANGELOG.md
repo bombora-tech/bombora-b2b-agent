@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.25.6] - 2026-11-30
+
+### Přidáno
+- S&V STOCK: při rozdělení se v Eurofaktuře založí jako **objednávka přijatá** i původní objednávka (odběratel = zákazník, číslo „VO-…“, bez lihovin, s dopravou) – bez faktury, fakturuje se ručně v Eurofaktuře. Existuje-li už, aktualizují se její položky (SalesOrderUpdate). Při „Vrátit do původní objednávky“ se položky v Eurofaktuře vrátí.
+- V boxu S&V STOCK u původní objednávky: „Objednávka v Eurofaktuře“ – číslo, „Založit v Eurofaktuře“ / „Aktualizovat položky“.
+
 ## [1.25.5] - 2026-11-30
 
 ### Změněno
