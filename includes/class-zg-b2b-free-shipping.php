@@ -29,6 +29,7 @@ class ZG_B2B_Free_Shipping {
 			'fs_rate'      => '25',
 			'fs_remaining' => 'yes',
 			'fs_zones'     => array(),
+			'fs_rev'       => '0',
 		);
 	}
 
@@ -402,15 +403,21 @@ class ZG_B2B_Free_Shipping {
 	}
 
 	public static function sanitize( $in, $old ) {
-		$out              = array();
-		$out['fs_module'] = defined( 'ZG_B2B_FS_DISABLE' ) && ZG_B2B_FS_DISABLE ? ( isset( $old['fs_module'] ) ? $old['fs_module'] : 'no' ) : ( empty( $in['fs_module'] ) ? 'no' : 'yes' );
-		if ( empty( $in['fs_present'] ) ) {
-			// Uložení bez této záložky → hodnoty neměnit.
+		$out     = array();
+		$old_rev = isset( $old['fs_rev'] ) ? (string) $old['fs_rev'] : '0';
+		// Uložení bez této záložky, nebo ze starého (dříve otevřeného) formuláře → hodnoty neměnit.
+		// Chrání před přepsáním nastavení z jiné, dávno otevřené záložky prohlížeče.
+		$stale = ! empty( $in['fs_present'] ) && ( ! isset( $in['fs_rev'] ) || (string) $in['fs_rev'] !== $old_rev );
+		if ( empty( $in['fs_present'] ) || $stale ) {
 			foreach ( self::defaults() as $k => $v ) {
 				$out[ $k ] = isset( $old[ $k ] ) ? $old[ $k ] : $v;
 			}
+			if ( $stale ) {
+				set_transient( 'zg_b2b_fs_stale', 1, 300 );
+			}
 			return $out;
 		}
+		$out['fs_module'] = defined( 'ZG_B2B_FS_DISABLE' ) && ZG_B2B_FS_DISABLE ? ( isset( $old['fs_module'] ) ? $old['fs_module'] : 'no' ) : ( empty( $in['fs_module'] ) ? 'no' : 'yes' );
 		$rate                = self::num( isset( $in['fs_rate'] ) ? $in['fs_rate'] : '' );
 		$out['fs_rate']      = '' !== $rate && (float) $rate > 0 ? $rate : '25';
 		$out['fs_remaining'] = empty( $in['fs_remaining'] ) ? 'no' : 'yes';
@@ -435,8 +442,15 @@ class ZG_B2B_Free_Shipping {
 			}
 			$out['fs_zones'][ absint( $id ) ] = $row;
 		}
+		$changed = false;
+		foreach ( array( 'fs_module', 'fs_rate', 'fs_remaining', 'fs_zones' ) as $k ) {
+			if ( ! isset( $old[ $k ] ) || maybe_serialize( $old[ $k ] ) !== maybe_serialize( $out[ $k ] ) ) {
+				$changed = true;
+			}
+		}
+		$out['fs_rev'] = $changed ? (string) ( (int) $old_rev + 1 ) : $old_rev;
 		// Uložené ceny dopravy v košících zneplatnit.
-		if ( class_exists( 'WC_Cache_Helper' ) ) {
+		if ( $changed && class_exists( 'WC_Cache_Helper' ) ) {
 			WC_Cache_Helper::get_transient_version( 'shipping', true );
 		}
 		return $out;
@@ -450,6 +464,10 @@ class ZG_B2B_Free_Shipping {
 		<p>Jedno místo pro hranice dopravy zdarma všech zón. Porovnává se <strong>hodnota zboží bez DPH po slevách</strong> (celý košík vč. lihovin a piva) v měně, kterou zákazník právě používá – EUR se nepřepočítává kurzem, platí částka zadaná zde.
 		Po dosažení hranice dostanou všechny placené metody zóny (Flexible Shipping, paušál…) cenu 0; nativní metoda „Doprava zdarma“ se zobrazí podle hranice zde. Osobní odběr se nemění.</p>
 		<input type="hidden" name="zg_b2b_settings[fs_present]" value="1">
+		<input type="hidden" name="zg_b2b_settings[fs_rev]" value="<?php echo esc_attr( isset( $s['fs_rev'] ) ? $s['fs_rev'] : '0' ); ?>">
+		<?php if ( get_transient( 'zg_b2b_fs_stale' ) ) : delete_transient( 'zg_b2b_fs_stale' ); ?>
+			<div class="notice notice-warning inline"><p><strong>Doprava zdarma se neuložila:</strong> formulář byl otevřený ze staršího stavu (nastavení mezitím změnil někdo jiný nebo jiná záložka prohlížeče). Zobrazené hodnoty jsou aktuální – případné změny proveďte znovu a uložte.</p></div>
+		<?php endif; ?>
 		<table class="form-table" role="presentation">
 			<tr><th scope="row">Modul</th><td>
 				<label><input type="checkbox" name="zg_b2b_settings[fs_module]" value="1" <?php checked( 'yes', $s['fs_module'] ); ?> <?php disabled( $off ); ?>> Zapnout modul</label>

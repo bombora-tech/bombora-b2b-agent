@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.26.1] - 2026-11-30
+
+### Opraveno
+- Doprava zdarma: nastavení už nepřepíše uložení z dříve otevřené (zastaralé) záložky nastavení B2B Agenta – modul si hlídá číslo revize. Zastaralé uložení ponechá aktuální hodnoty dopravy (ostatní záložky se uloží normálně) a zobrazí upozornění.
+
 ## [1.26.0] - 2026-11-30
 
 ### Přidáno
