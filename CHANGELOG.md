@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.25.5] - 2026-11-30
+
+### Změněno
+- S&V STOCK: tlačítko „Vystavit v Eurofaktuře“ (faktura Bombora → S&V přes API) je skryté – faktury se zatím vystavují ručně v Eurofaktuře z objednávky přijaté. Zapnout lze v nastavení modulu S&V STOCK („Zobrazit tlačítko Vystavit fakturu Bombora → S&V“). Již vystavené faktury se v boxu dál zobrazují.
+
 ## [1.25.4] - 2026-11-30
 
 ### Přidáno

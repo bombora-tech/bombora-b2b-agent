@@ -950,6 +950,11 @@ class ZG_B2B_SV_Stock {
 		return $number;
 	}
 
+	/** Tlačítko pro vystavení faktury Bombora → S&V přes API (výchozí vypnuto – faktury ručně v Eurofaktuře). */
+	public static function invoice_button() {
+		return 'yes' === zg_b2b_opt( 'sv_ef_invoice' );
+	}
+
 	public static function create_ef_invoice( WC_Order $order ) {
 		if ( $order->get_meta( '_zg_sv_ef_invoice' ) ) {
 			return new WP_Error( 'zg_sv', 'Faktura pro S&V už existuje.' );
@@ -1350,11 +1355,13 @@ class ZG_B2B_SV_Stock {
 		echo is_array( $efo ) && ! empty( $efo['number'] ) ? 'č. ' . esc_html( $efo['number'] ) . ' (' . esc_html( $efo['date'] ) . '), odběratel S&amp;V' : self::link( $order, 'eforder', 'Založit v Eurofaktuře' );
 		echo '</p>';
 
-		// Faktura Bombora → S&V.
+		// Faktura Bombora → S&V (tlačítko jen při zapnutí v nastavení; jinak se fakturuje ručně v Eurofaktuře).
 		$ef = $order->get_meta( '_zg_sv_ef_invoice' );
-		echo '<hr><p><strong>1. Faktura Bombora → S&amp;V</strong><br>';
-		echo $ef ? 'č. ' . esc_html( $ef['number'] ) . ' (' . esc_html( $ef['date'] ) . ')' : self::link( $order, 'efinv', 'Vystavit v Eurofaktuře' );
-		echo '</p>';
+		if ( $ef || self::invoice_button() ) {
+			echo '<hr><p><strong>1. Faktura Bombora → S&amp;V</strong><br>';
+			echo $ef ? 'č. ' . esc_html( $ef['number'] ) . ' (' . esc_html( $ef['date'] ) . ')' : self::link( $order, 'efinv', 'Vystavit v Eurofaktuře' );
+			echo '</p>';
+		}
 
 		// Messenger.
 		$msg = $order->get_meta( '_zg_sv_msg' );
@@ -1438,7 +1445,7 @@ class ZG_B2B_SV_Stock {
 			self::recalc( $order );
 			$order->save();
 			self::create_ef_order( $order );
-		} elseif ( 'efinv' === $do ) {
+		} elseif ( 'efinv' === $do && self::invoice_button() ) {
 			self::recalc( $order ); // DPH položek musí sedět i na faktuře
 			$order->save();
 			self::create_ef_invoice( $order );
@@ -1482,6 +1489,7 @@ class ZG_B2B_SV_Stock {
 			'sv_module'        => 'no',
 			'sv_categories'    => array(),
 			'sv_shipping'      => 'keep',
+			'sv_ef_invoice'    => 'no',
 			'sv_email'         => '',
 			'sv_invoice_to'    => '',
 			'sv_due_days'      => '14',
@@ -1518,6 +1526,7 @@ class ZG_B2B_SV_Stock {
 			$out['sv_categories'] = array_values( array_unique( array_map( function ( $c ) { return zg_b2b_original_id( $c, 'product_cat' ); }, $cats ) ) );
 		}
 		$out['sv_shipping']   = isset( $in['sv_shipping'] ) && 'move' === $in['sv_shipping'] ? 'move' : 'keep';
+		$out['sv_ef_invoice'] = empty( $in['sv_ef_invoice'] ) ? 'no' : 'yes';
 		$out['sv_email']      = isset( $in['sv_email'] ) && is_email( $in['sv_email'] ) ? sanitize_email( $in['sv_email'] ) : '';
 		$out['sv_due_days']   = isset( $in['sv_due_days'] ) && (int) $in['sv_due_days'] > 0 ? (string) min( 365, (int) $in['sv_due_days'] ) : '14';
 		$out['sv_invoice_to'] = isset( $in['sv_invoice_to'] ) && is_email( $in['sv_invoice_to'] ) ? sanitize_email( $in['sv_invoice_to'] ) : '';
@@ -1568,6 +1577,8 @@ class ZG_B2B_SV_Stock {
 				<option value="keep" <?php selected( 'keep', $s['sv_shipping'] ); ?>>Ponechat v původní objednávce (lihoviny: stejná doprava za 0 Kč)</option>
 				<option value="move" <?php selected( 'move', $s['sv_shipping'] ); ?>>Přesunout do objednávky lihovin</option>
 			</select></td></tr>
+			<tr><th scope="row">Eurofaktura</th><td><p>Po rozdělení se objednávka lihovin vždy založí v Eurofaktuře jako <strong>objednávka přijatá</strong> (odběratel S&amp;V). Fakturu z ní vystavujete ručně v Eurofaktuře.</p>
+				<label><input type="checkbox" name="zg_b2b_settings[sv_ef_invoice]" value="1" <?php checked( 'yes', isset( $s['sv_ef_invoice'] ) ? $s['sv_ef_invoice'] : 'no' ); ?>> Zobrazit v objednávce tlačítko „Vystavit fakturu Bombora → S&amp;V“ (vystaví fakturu přes API)</label></td></tr>
 			<?php
 			$f( 'sv_email', 'E-mail S&V (expedice)', 'Sem odejde objednávka k vyskladnění se štítky Messenger (kopie vám).', 'email' );
 			$f( 'sv_due_days', 'Interní splatnost faktur S&V (dny)', 'Jen pro vaši kontrolu (box objednávky ukáže „Po splatnosti“). Zákazník splatnost ani „Nezaplaceno“ nevidí – řídí se fakturou S&amp;V; v Můj účet vidí jen „Zaplaceno“, až ho označíte.', 'text', '80px' );
