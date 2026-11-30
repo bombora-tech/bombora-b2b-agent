@@ -1383,6 +1383,60 @@ class ZG_B2B_SV_Stock {
 		return max( 1, $kg );
 	}
 
+	/** Velikost kartonu = krok množství z pluginu Min Max Quantities (`_wcmmq_step`), u varianty i z rodiče. */
+	public static function carton_size( $product ) {
+		$step = 0;
+		if ( $product ) {
+			$step = (int) $product->get_meta( '_wcmmq_step' );
+			if ( $step < 1 && $product->get_parent_id() ) {
+				$parent = wc_get_product( $product->get_parent_id() );
+				$step   = $parent ? (int) $parent->get_meta( '_wcmmq_step' ) : 0;
+			}
+		}
+		return max( 0, (int) apply_filters( 'zg_b2b_sv_carton_size', $step, $product ) );
+	}
+
+	/**
+	 * Balíky pro Messenger (1 balík = 1 štítek), vrací kg na balík.
+	 * Podle kartonů: každý celý karton = 1 balík, neúplný karton položky = další balík.
+	 * Položky bez velikosti kartonu (nebo při vypnutí) podle hmotnosti / „Max. kg na balík“.
+	 */
+	public static function parcels( WC_Order $order ) {
+		$max   = max( 1, (float) zg_b2b_opt( 'sv_msg_parcel_kg' ) );
+		$by_ct = 'no' !== zg_b2b_opt( 'sv_msg_by_carton' );
+		$out   = array();
+		$rest  = 0.0;
+		foreach ( $order->get_items() as $item ) {
+			$p   = $item->get_product();
+			$qty = (int) $item->get_quantity();
+			$w   = $p && $p->get_weight() ? (float) wc_get_weight( (float) $p->get_weight(), 'kg' ) : 0.0;
+			$ct  = $by_ct ? self::carton_size( $p ) : 0;
+			if ( $ct > 0 && $qty > 0 ) {
+				$full = intdiv( $qty, $ct );
+				for ( $i = 0; $i < $full; $i++ ) {
+					$out[] = $w * $ct;
+				}
+				if ( $qty - $full * $ct > 0 ) {
+					$out[] = $w * ( $qty - $full * $ct );
+				}
+			} else {
+				$rest += $w * $qty;
+			}
+		}
+		if ( $rest > 0 || ! $out ) {
+			$n = max( 1, (int) ceil( $rest / $max ) );
+			for ( $i = 0; $i < $n; $i++ ) {
+				$out[] = $rest / $n;
+			}
+		}
+		return array_map(
+			function ( $kg ) {
+				return max( 1, (int) ceil( $kg ) );
+			},
+			$out
+		);
+	}
+
 	public static function messenger_order( WC_Order $order ) {
 		if ( $order->get_meta( '_zg_sv_msg' ) ) {
 			return new WP_Error( 'zg_msg', 'Messenger už je objednaný.' );
@@ -1394,10 +1448,9 @@ class ZG_B2B_SV_Stock {
 		$addr1    = $has_ship ? $order->get_shipping_address_1() : $order->get_billing_address_1();
 		list( $street, $no ) = self::split_street( $addr1 );
 		$kg       = self::order_weight( $order );
-		$max      = max( 1, (float) zg_b2b_opt( 'sv_msg_parcel_kg' ) );
-		$count    = (int) ceil( $kg / $max );
-		$per      = (int) ceil( $kg / $count );
-		$baliky   = rtrim( str_repeat( $per . ',,,;', $count ), ';' ) . ';';
+		$parcels  = self::parcels( $order ); // 1 balík = 1 štítek
+		$count    = count( $parcels );
+		$baliky   = implode( '', array_map( function ( $w ) { return $w . ',,,;'; }, $parcels ) );
 		$phone    = $has_ship && $order->get_shipping_phone() ? $order->get_shipping_phone() : $order->get_billing_phone();
 		$company  = $has_ship ? $order->get_shipping_company() : $order->get_billing_company();
 		$person   = $has_ship ? trim( $order->get_shipping_first_name() . ' ' . $order->get_shipping_last_name() ) : trim( $order->get_billing_first_name() . ' ' . $order->get_billing_last_name() );
@@ -1664,7 +1717,7 @@ class ZG_B2B_SV_Stock {
 			echo 'č. ' . esc_html( $msg['id'] ) . ( $msg['tracking'] ? ' / ' . esc_html( $msg['tracking'] ) : '' ) . ( $msg['url'] ? ' – <a href="' . esc_url( $msg['url'] ) . '" target="_blank">sledovat</a>' : '' ) . '</p><p>';
 			echo str_replace( '<a ', '<a target="_blank" ', self::link( $order, 'labels', 'Štítky PDF', true ) ) . ' ' . self::link( $order, 'mailsv', 'Poslat S&V znovu' );
 		} else {
-			echo self::link( $order, 'messenger', 'Objednat Messenger' ) . '<br><span class="description">' . esc_html( ceil( self::order_weight( $order ) ) ) . ' kg' . ( 'yes' === zg_b2b_opt( 'sv_msg_test' ) ? ' – TESTOVACÍ prostředí' : '' ) . '</span>';
+			echo self::link( $order, 'messenger', 'Objednat Messenger' ) . '<br><span class="description">' . esc_html( ceil( self::order_weight( $order ) ) . ' kg · ' . count( self::parcels( $order ) ) . ' bal. = štítků' ) . ( 'yes' === zg_b2b_opt( 'sv_msg_test' ) ? ' – TESTOVACÍ prostředí' : '' ) . '</span>';
 		}
 		echo '</p>';
 
@@ -1812,6 +1865,7 @@ class ZG_B2B_SV_Stock {
 			'sv_msg_test'      => 'yes',
 			'sv_msg_age'       => 'yes',
 			'sv_msg_parcel_kg' => '8',
+			'sv_msg_by_carton' => 'yes',
 			'sv_msg_format'    => '',
 		);
 	}
@@ -1838,6 +1892,7 @@ class ZG_B2B_SV_Stock {
 		$out['sv_msg_password'] = isset( $in['sv_msg_password'] ) && '' !== trim( $in['sv_msg_password'] ) ? sanitize_text_field( $in['sv_msg_password'] ) : ( isset( $old['sv_msg_password'] ) ? $old['sv_msg_password'] : '' );
 		$out['sv_msg_test']     = empty( $in['sv_msg_test'] ) ? 'no' : 'yes';
 		$out['sv_msg_age']      = empty( $in['sv_msg_age'] ) ? 'no' : 'yes';
+		$out['sv_msg_by_carton'] = empty( $in['sv_msg_by_carton'] ) ? 'no' : 'yes';
 		return $out;
 	}
 
@@ -1899,10 +1954,11 @@ class ZG_B2B_SV_Stock {
 			$f( 'sv_msg_password', 'Messenger – heslo', '', 'password', '240px' );
 			$f( 'sv_msg_import', 'Messenger – importKey', 'Přidělí Messenger po zapnutí importéru.', 'text', '240px' );
 			$f( 'sv_msg_type', 'Messenger – typ přepravy', 'Číslo dohodnuté s Messengerem (<code>typ_prepravy</code>).', 'text', '120px' );
-			$f( 'sv_msg_parcel_kg', 'Max. kg na balík', 'Počet balíků = hmotnost / tato hodnota (karton ≈ 8 kg).', 'text', '80px' );
+			$f( 'sv_msg_parcel_kg', 'Max. kg na balík', 'Jen pro produkty bez velikosti kartonu (nebo když je počítání podle kartonů vypnuté): balíky = hmotnost / tato hodnota.', 'text', '80px' );
 			$f( 'sv_msg_format', 'Formát štítků', '2 = A4, 3 = termo 105×66, 4 = termo 100×150; prázdné = výchozí z Messengeru.', 'text', '80px' );
 			?>
 			<tr><th scope="row">Messenger – volby</th><td>
+				<label><input type="checkbox" name="zg_b2b_settings[sv_msg_by_carton]" value="1" <?php checked( 'yes', isset( $s['sv_msg_by_carton'] ) ? $s['sv_msg_by_carton'] : 'yes' ); ?>> Počet balíků (štítků) podle kartonů – 1 karton = 1 balík; velikost kartonu = krok množství produktu (Min Max Quantities)</label><br>
 				<label><input type="checkbox" name="zg_b2b_settings[sv_msg_age]" value="1" <?php checked( 'yes', $s['sv_msg_age'] ); ?>> Kontrola věku při doručení</label><br>
 				<label><input type="checkbox" name="zg_b2b_settings[sv_msg_test]" value="1" <?php checked( 'yes', $s['sv_msg_test'] ); ?>> Testovací prostředí (api-test.messenger.cz – nevznikne skutečná zásilka)</label></td></tr>
 		</table>
