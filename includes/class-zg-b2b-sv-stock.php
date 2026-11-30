@@ -1585,11 +1585,12 @@ class ZG_B2B_SV_Stock {
 			array_filter(
 				ZG_B2B_EF_Client::find_list( $result ),
 				function ( $row ) {
-					return ! ZG_B2B_EF_Client::find( $row, array( 'cancelledByDocumentsRef' ) );
+					// jen vystavené (s číslem), ne koncepty a stornované
+					return isset( $row['number'] ) && '' !== (string) $row['number'] && ! ZG_B2B_EF_Client::find( $row, array( 'cancelledByDocumentsRef' ) );
 				}
 			)
 		);
-		$needles = array( (string) $order->get_order_number() );
+		$needles = array( (string) $order->get_order_number() ); // faktura z objednávky přijaté nese salesOrderRef
 		$match   = null;
 		$how     = 'čísla objednávky';
 		foreach ( $list as $row ) {
@@ -1615,7 +1616,7 @@ class ZG_B2B_SV_Stock {
 		if ( ! $match ) {
 			$same = array();
 			foreach ( $list as $row ) {
-				$total = ZG_B2B_EF_Client::find( $row, array( 'totalAmount', 'total', 'amount', 'totalWithVat' ) );
+				$total = isset( $row['documentAmount'] ) ? $row['documentAmount'] : ( isset( $row['totalAmountInDomCurr'] ) ? $row['totalAmountInDomCurr'] : null );
 				if ( null !== $total && abs( (float) $total - (float) $order->get_total() ) < 0.01 ) {
 					$same[] = $row;
 				}

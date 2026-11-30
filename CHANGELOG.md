@@ -5,6 +5,7 @@
 ### Přidáno
 - S&V STOCK: karta „Odeslat skladu“ v objednávce lihovin – tlačítkem odešle e-mail na e-mail skladu (+ Cc) s fakturou Bombora → S&V a štítky Messenger v PDF v příloze. Karta ukazuje, zda je faktura nalezená a štítky připravené, a kdy/kam byl e-mail odeslán.
 - Faktura Bombora → S&V se dohledá v Eurofaktuře automaticky (odběratel S&V od data objednávky; shoda čísla objednávky, jinak jediná faktura se stejnou částkou), tlačítkem „Najít v Eurofaktuře“, nebo ručně zadaným číslem.
+- Párování faktury bere jen vystavené faktury (ne koncepty) a částku dokladu (`documentAmount`); faktura vystavená v Eurofaktuře z objednávky přijaté se najde podle čísla objednávky (`salesOrderRef`).
 - Nastavení: „E-mail skladu – kopie (Cc)“ (více adres oddělených čárkou; prázdné = kontaktní e-mail obchodu).
 
 ### Změněno
