@@ -369,3 +369,13 @@ function zg_b2b_send_mail( $to, $subject, $heading, $html ) {
 	}
 	return wp_mail( $to, $subject, $html, $headers );
 }
+
+/** Doprava zdarma – stav pro aktuální košík (viz ZG_B2B_Free_Shipping::info()). */
+function zg_b2b_fs_info() {
+	return class_exists( 'ZG_B2B_Free_Shipping' ) ? ZG_B2B_Free_Shipping::info() : null;
+}
+
+/** Doprava zdarma – hranice v aktuální měně bez DPH pro zemi a PSČ (null = není / modul vypnutý). */
+function zg_b2b_fs_threshold_for( $country, $postcode = '' ) {
+	return class_exists( 'ZG_B2B_Free_Shipping' ) ? ZG_B2B_Free_Shipping::threshold_for( $country, $postcode ) : null;
+}

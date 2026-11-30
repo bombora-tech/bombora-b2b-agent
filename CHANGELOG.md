@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.25.1] - 2026-11-30
+
+### Přidáno
+- Doprava zdarma: funkce pro šablony webu `zg_b2b_fs_info()` (zóna, hranice, zbývá, % pro aktuální košík) a `zg_b2b_fs_threshold_for( 'CZ', '11000' )` (hranice pro zemi + PSČ v aktuální měně). Ukazatele a texty v designu VO (košík, lišta košíku, úvodní stránka) z nich berou částky místo pevných Kč přepočítaných kurzem WCML.
+
+### Změněno
+- Vlastní řádek „Do dopravy zdarma zbývá“ se nezobrazí, pokud má web vlastní ukazatel z designu VO (nezdvojuje se).
+
 ## [1.25.0] - 2026-11-30
 
 ### Přidáno

@@ -121,6 +121,38 @@ class ZG_B2B_Free_Shipping {
 		return $packages ? self::zone_id_for_package( reset( $packages ) ) : null;
 	}
 
+	/** Hranice pro adresu (země + PSČ), např. ('CZ', '11000') = Praha. null = bez hranice / modul vypnutý. */
+	public static function threshold_for( $country, $postcode = '' ) {
+		if ( ! self::enabled() || ! class_exists( 'WC_Shipping_Zones' ) ) {
+			return null;
+		}
+		$zone_id = self::zone_id_for_package( array( 'destination' => array( 'country' => strtoupper( (string) $country ), 'state' => '', 'postcode' => (string) $postcode, 'city' => '', 'address' => '', 'address_2' => '' ) ) );
+		return null === $zone_id ? null : self::threshold( $zone_id );
+	}
+
+	/**
+	 * Stav dopravy zdarma pro aktuální košík (pro ukazatele v šablonách webu).
+	 * null = modul vypnutý / bez košíku; threshold null = zóna bez dopravy zdarma.
+	 */
+	public static function info() {
+		if ( ! self::enabled() || ! function_exists( 'WC' ) || ! WC()->cart ) {
+			return null;
+		}
+		$zone_id = self::current_zone_id();
+		$limit   = null === $zone_id ? null : self::threshold( $zone_id );
+		$value   = self::cart_value();
+		$zones   = self::zones();
+		return array(
+			'zone'      => $zone_id,
+			'label'     => null !== $zone_id && isset( $zones[ $zone_id ] ) ? self::zone_label( $zone_id, $zones[ $zone_id ] ) : '',
+			'threshold' => $limit,
+			'value'     => $value,
+			'remaining' => null === $limit ? null : max( 0.0, $limit - $value ),
+			'free'      => null !== $limit && $value >= $limit,
+			'pct'       => null === $limit || $limit <= 0 ? 100 : (int) min( 100, max( 0, round( $value / $limit * 100 ) ) ),
+		);
+	}
+
 	/** Cena dopravy podle hodnoty objednávky (pásma ze zóny), null = ponechat cenu metody. */
 	private static function tier_cost( $zone_id, $value ) {
 		$zones = self::zones();
@@ -198,7 +230,8 @@ class ZG_B2B_Free_Shipping {
 
 	/** Řádek „Do dopravy zdarma zbývá …“ v košíku a pokladně. */
 	public static function remaining_row() {
-		if ( 'yes' !== zg_b2b_opt( 'fs_remaining' ) || ! zg_b2b_can_see_prices() ) {
+		// Šablona webu (snippet „ZG B2B design“) má vlastní ukazatel napojený na modul → nezdvojovat.
+		if ( 'yes' !== zg_b2b_opt( 'fs_remaining' ) || ! zg_b2b_can_see_prices() || function_exists( 'zgb_fs_info' ) ) {
 			return;
 		}
 		$zone_id = self::current_zone_id();
