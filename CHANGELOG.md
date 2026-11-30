@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.28.0] - 2026-12-01
+
+### Přidáno
+- S&V STOCK: karta „Odeslat skladu“ v objednávce lihovin – tlačítkem odešle e-mail na e-mail skladu (+ Cc) s fakturou Bombora → S&V a štítky Messenger v PDF v příloze. Karta ukazuje, zda je faktura nalezená a štítky připravené, a kdy/kam byl e-mail odeslán.
+- Faktura Bombora → S&V se dohledá v Eurofaktuře automaticky (odběratel S&V od data objednávky; shoda čísla objednávky, jinak jediná faktura se stejnou částkou), tlačítkem „Najít v Eurofaktuře“, nebo ručně zadaným číslem.
+- Nastavení: „E-mail skladu – kopie (Cc)“ (více adres oddělených čárkou; prázdné = kontaktní e-mail obchodu).
+
+### Změněno
+- E-mail skladu se už neodesílá automaticky po objednání Messengeru (štítky ani faktura v tu chvíli nemusí být hotové) – jen tlačítkem; bez faktury nebo štítků se neodešle a důvod se zapíše do poznámky. Tlačítko „Poslat S&V znovu“ nahradilo „Odeslat skladu znovu“.
+
 ## [1.27.0] - 2026-12-01
 
 ### Přidáno
