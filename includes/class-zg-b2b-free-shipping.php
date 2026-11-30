@@ -346,6 +346,28 @@ class ZG_B2B_Free_Shipping {
 		return $tiers;
 	}
 
+	/** Pásma z formuláře (řádky polí). První pásmo vždy od 0. */
+	private static function parse_tier_rows( $rows ) {
+		$tiers = array();
+		$first = true;
+		foreach ( (array) $rows as $r ) {
+			$cost_czk = self::num( isset( $r['cost_czk'] ) ? $r['cost_czk'] : '' );
+			$from_czk = $first ? '0' : self::num( isset( $r['from_czk'] ) ? $r['from_czk'] : '' );
+			$first    = false;
+			if ( '' === $cost_czk || '' === $from_czk ) {
+				continue;
+			}
+			$tiers[] = array(
+				'from_czk' => $from_czk,
+				'from_eur' => '0' === $from_czk ? '0' : self::num( isset( $r['from_eur'] ) ? $r['from_eur'] : '' ),
+				'cost_czk' => $cost_czk,
+				'cost_eur' => self::num( isset( $r['cost_eur'] ) ? $r['cost_eur'] : '' ),
+			);
+		}
+		usort( $tiers, function ( $a, $b ) { return (float) $a['from_czk'] <=> (float) $b['from_czk']; } );
+		return $tiers;
+	}
+
 	private static function tiers_text( $tiers ) {
 		$l = array();
 		foreach ( (array) $tiers as $t ) {
@@ -376,9 +398,13 @@ class ZG_B2B_Free_Shipping {
 				'label_cs' => sanitize_text_field( isset( $z['label_cs'] ) ? $z['label_cs'] : '' ),
 				'label_en' => sanitize_text_field( isset( $z['label_en'] ) ? $z['label_en'] : '' ),
 				'show'     => empty( $z['show'] ) ? 'no' : 'yes',
-				'tiers'    => self::parse_tiers( isset( $z['tiers'] ) ? $z['tiers'] : '' ),
+				'tiers'    => array(),
 			);
-			if ( '' === $row['czk'] && ! $row['tiers'] && '' === $row['code'] ) {
+			$mode = isset( $z['mode'] ) ? $z['mode'] : 'tiers';
+			if ( 'tiers' === $mode && isset( $z['tiers'] ) ) {
+				$row['tiers'] = is_array( $z['tiers'] ) ? self::parse_tier_rows( $z['tiers'] ) : self::parse_tiers( $z['tiers'] );
+			}
+			if ( '' === $row['czk'] && ! $row['tiers'] && '' === $row['code'] && '' === $row['label_cs'] && '' === $row['label_en'] ) {
 				continue;
 			}
 			$out['fs_zones'][ absint( $id ) ] = $row;
@@ -412,37 +438,79 @@ class ZG_B2B_Free_Shipping {
 			</td></tr>
 		</table>
 
-		<table class="widefat striped zg-fs-zones">
-			<thead><tr>
-				<th>Zóna WooCommerce</th>
-				<th>Zdarma od (Kč)</th>
-				<th>Zdarma od (€)</th>
-				<th>Kód / název na webu</th>
-				<th>Cena podle hodnoty objednávky<br><span style="font-weight:400;color:#646970">od Kč | od € | cena Kč | cena € (bez DPH)</span></th>
-			</tr></thead>
-			<tbody>
-			<?php
-			foreach ( self::wc_zones() as $id => $wz ) :
-				$z = isset( $saved[ $id ] ) ? $saved[ $id ] : array( 'czk' => '', 'eur' => '', 'code' => '', 'label_cs' => '', 'label_en' => '', 'show' => 'yes', 'tiers' => array() );
-				$n = 'zg_b2b_settings[fs_zones][' . (int) $id . ']';
-				?>
-				<tr>
-					<td><strong><?php echo esc_html( $wz['name'] ); ?></strong> <span style="color:#888">#<?php echo (int) $id; ?></span><br><small><?php echo esc_html( $wz['where'] ); ?></small></td>
-					<td><input type="text" style="width:100px" name="<?php echo esc_attr( $n ); ?>[czk]" value="<?php echo esc_attr( $z['czk'] ); ?>" placeholder="—"></td>
-					<td><input type="text" style="width:80px" name="<?php echo esc_attr( $n ); ?>[eur]" value="<?php echo esc_attr( $z['eur'] ); ?>" placeholder="—"></td>
-					<td>
-						<input type="text" style="width:90px" name="<?php echo esc_attr( $n ); ?>[code]" value="<?php echo esc_attr( $z['code'] ); ?>" placeholder="kód"><br>
-						<input type="text" style="width:190px;margin-top:4px" name="<?php echo esc_attr( $n ); ?>[label_cs]" value="<?php echo esc_attr( $z['label_cs'] ); ?>" placeholder="Název CZ (např. Praha)"><br>
-						<input type="text" style="width:190px;margin-top:4px" name="<?php echo esc_attr( $n ); ?>[label_en]" value="<?php echo esc_attr( $z['label_en'] ); ?>" placeholder="Název EN (např. Prague)"><br>
-						<label style="font-size:12px"><input type="checkbox" name="<?php echo esc_attr( $n ); ?>[show]" value="1" <?php checked( 'yes', $z['show'] ); ?>> v tabulce na webu</label>
-					</td>
-					<td><textarea rows="3" style="width:100%;min-width:230px;font-family:monospace" name="<?php echo esc_attr( $n ); ?>[tiers]" placeholder="0 | 0 | 3500 | 140&#10;15000 | 600 | 3000 | 120"><?php echo esc_textarea( self::tiers_text( $z['tiers'] ) ); ?></textarea></td>
-				</tr>
-			<?php endforeach; ?>
-			</tbody>
-		</table>
-		<p class="description">Prázdná hranice = zóna bez dopravy zdarma z modulu. Ceny podle hodnoty objednávky jsou volitelné: vyplněné pásmo přepíše cenu metody (např. Flexible Shipping) pevnou částkou v Kč / €; prázdné = cena se počítá jako dosud (např. podle hmotnosti).<br>
-		Na webu: <code>[zg_free_shipping zone="kód"]</code> → hranice v aktuální měně (<code>vat="1"</code> přidá „bez DPH“), <code>[zg_free_shipping_table]</code> → tabulka zón (CZ/EN).</p>
+		<div class="zg-fs-zones">
+		<?php
+		foreach ( self::wc_zones() as $id => $wz ) :
+			$z     = isset( $saved[ $id ] ) ? $saved[ $id ] : array();
+			$z     = wp_parse_args( $z, array( 'czk' => '', 'eur' => '', 'code' => '', 'label_cs' => '', 'label_en' => '', 'show' => 'yes', 'tiers' => array() ) );
+			$n     = 'zg_b2b_settings[fs_zones][' . (int) $id . ']';
+			$tiers = $z['tiers'] ? $z['tiers'] : array( array( 'from_czk' => '0', 'from_eur' => '0', 'cost_czk' => '', 'cost_eur' => '' ) );
+			$fixed = ! empty( $z['tiers'] );
+			?>
+			<div class="zg-fs-zone" data-zone="<?php echo (int) $id; ?>">
+				<div class="zg-fs-zone__head">
+					<strong><?php echo esc_html( $wz['name'] ); ?></strong>
+					<span><?php echo esc_html( $wz['where'] ); ?></span>
+				</div>
+
+				<div class="zg-fs-zone__grid">
+					<div class="zg-fs-field">
+						<label>Doprava zdarma od <small>(bez DPH)</small></label>
+						<div class="zg-fs-money">
+							<input type="text" inputmode="decimal" class="zg-fs-czk" name="<?php echo esc_attr( $n ); ?>[czk]" value="<?php echo esc_attr( $z['czk'] ); ?>" placeholder="—"><span>Kč</span>
+							<input type="text" inputmode="decimal" class="zg-fs-eur" name="<?php echo esc_attr( $n ); ?>[eur]" value="<?php echo esc_attr( $z['eur'] ); ?>" placeholder="—"><span>€</span>
+						</div>
+						<p class="description">Prázdné = v této zóně doprava zdarma není.</p>
+					</div>
+					<div class="zg-fs-field">
+						<label>Název na webu</label>
+						<div class="zg-fs-names">
+							<input type="text" name="<?php echo esc_attr( $n ); ?>[label_cs]" value="<?php echo esc_attr( $z['label_cs'] ); ?>" placeholder="česky, např. Nizozemsko">
+							<input type="text" name="<?php echo esc_attr( $n ); ?>[label_en]" value="<?php echo esc_attr( $z['label_en'] ); ?>" placeholder="anglicky, např. Netherlands">
+						</div>
+					</div>
+				</div>
+
+				<div class="zg-fs-field">
+					<label>Cena dopravy, dokud objednávka nedosáhne dopravy zdarma</label>
+					<label class="zg-fs-radio"><input type="radio" name="<?php echo esc_attr( $n ); ?>[mode]" value="method" <?php checked( ! $fixed ); ?>> Podle nastavení dopravy ve WooCommerce <small>(např. podle hmotnosti ve Flexible Shipping)</small></label>
+					<label class="zg-fs-radio"><input type="radio" name="<?php echo esc_attr( $n ); ?>[mode]" value="tiers" <?php checked( $fixed ); ?>> Pevná cena podle hodnoty objednávky <small>(v Kč i €)</small></label>
+
+					<div class="zg-fs-tiers"<?php echo $fixed ? '' : ' hidden'; ?>>
+						<table>
+							<thead><tr><th>Objednávka od <small>(bez DPH)</small></th><th>Cena dopravy <small>(bez DPH)</small></th><th></th></tr></thead>
+							<tbody>
+							<?php foreach ( array_values( $tiers ) as $i => $t ) : $tn = $n . '[tiers][' . $i . ']'; ?>
+								<tr class="zg-fs-tier">
+									<td>
+										<?php if ( 0 === $i ) : ?>
+											<span class="zg-fs-zero">0 Kč / 0 €</span>
+										<?php else : ?>
+											<div class="zg-fs-money"><input type="text" inputmode="decimal" data-k="from_czk" name="<?php echo esc_attr( $tn ); ?>[from_czk]" value="<?php echo esc_attr( $t['from_czk'] ); ?>"><span>Kč</span><input type="text" inputmode="decimal" data-k="from_eur" name="<?php echo esc_attr( $tn ); ?>[from_eur]" value="<?php echo esc_attr( $t['from_eur'] ); ?>"><span>€</span></div>
+										<?php endif; ?>
+									</td>
+									<td><div class="zg-fs-money"><input type="text" inputmode="decimal" data-k="cost_czk" name="<?php echo esc_attr( $tn ); ?>[cost_czk]" value="<?php echo esc_attr( $t['cost_czk'] ); ?>"><span>Kč</span><input type="text" inputmode="decimal" data-k="cost_eur" name="<?php echo esc_attr( $tn ); ?>[cost_eur]" value="<?php echo esc_attr( $t['cost_eur'] ); ?>"><span>€</span></div></td>
+									<td><?php if ( $i > 0 ) : ?><button type="button" class="button-link zg-fs-del" aria-label="Odebrat">✕</button><?php endif; ?></td>
+								</tr>
+							<?php endforeach; ?>
+							</tbody>
+						</table>
+						<button type="button" class="button zg-fs-add">+ Přidat další cenu</button>
+					</div>
+				</div>
+
+				<div class="zg-fs-preview" aria-live="polite"></div>
+
+				<details class="zg-fs-more">
+					<summary>Pro shortcode a tabulku na webu</summary>
+					<label>Kód zóny <input type="text" style="width:110px" name="<?php echo esc_attr( $n ); ?>[code]" value="<?php echo esc_attr( $z['code'] ); ?>" placeholder="např. nl"></label>
+					<label style="margin-left:16px"><input type="checkbox" name="<?php echo esc_attr( $n ); ?>[show]" value="1" <?php checked( 'yes', $z['show'] ); ?>> Zobrazit v tabulce <code>[zg_free_shipping_table]</code></label>
+					<?php if ( '' !== $z['code'] ) : ?><p class="description">Hranice na webu: <code>[zg_free_shipping zone="<?php echo esc_attr( $z['code'] ); ?>"]</code></p><?php endif; ?>
+				</details>
+			</div>
+		<?php endforeach; ?>
+		</div>
+		<p class="description">Všechny částky jsou bez DPH. EUR se nepřepočítává kurzem – platí, co zadáte (prázdné € = Kč / kurz výše).</p>
 		<?php
 	}
 }

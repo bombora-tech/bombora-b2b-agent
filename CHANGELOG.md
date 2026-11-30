@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.25.2] - 2026-11-30
+
+### Změněno
+- Doprava zdarma – nové, srozumitelnější nastavení: každá zóna jako karta s poli „Doprava zdarma od (Kč / €)“, „Název na webu (CZ / EN)“ a volbou ceny dopravy pod hranicí – **podle nastavení ve WooCommerce** (např. hmotnost ve Flexible Shipping) nebo **pevná cena podle hodnoty objednávky** v přehledné tabulce „Objednávka od → Cena dopravy“ s tlačítkem „+ Přidat další cenu“ (místo textového pole se svislítky).
+- Pod každou zónou živý náhled „Jak to uvidí zákazník“ (např. Objednávka 0 – 14 999 Kč → doprava 3 500 Kč / 140 €, od 25 000 Kč → zdarma).
+- Kód zóny pro shortcode přesunut do rozbalovací části „Pro shortcode a tabulku na webu“.
+
 ## [1.25.1] - 2026-11-30
 
 ### Přidáno
