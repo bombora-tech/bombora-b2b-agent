@@ -48,6 +48,11 @@ class ZG_B2B_SV_Stock {
 		add_action( 'admin_post_zg_b2b_sv_upload', array( __CLASS__, 'admin_upload' ) );
 		add_action( 'woocommerce_process_shop_order_meta', array( __CLASS__, 'save_payment' ), 60 );
 		add_filter( 'woocommerce_webhook_should_deliver', array( __CLASS__, 'block_ef_webhook' ), 20, 3 );
+		// Napojení e-shopu v Eurofaktuře stahuje objednávky přes REST API (klíč „Eurofaktura“) –
+		// objednávky lihovin mu skrýt, jinak je založí jako objednávku zákazníka (odběratel zákazník, sklad FLASH).
+		add_filter( 'woocommerce_rest_orders_prepare_object_query', array( __CLASS__, 'rest_hide_query' ), 50, 2 );
+		add_filter( 'woocommerce_rest_shop_order_object_query', array( __CLASS__, 'rest_hide_query' ), 50, 2 );
+		add_filter( 'woocommerce_rest_prepare_shop_order_object', array( __CLASS__, 'rest_hide_item' ), 50, 3 );
 		add_action( 'admin_init', array( __CLASS__, 'migrate_shipping_titles' ) );
 		add_action( 'admin_init', array( __CLASS__, 'migrate_child_dates' ) );
 		add_action( 'admin_init', array( __CLASS__, 'migrate_totals' ) );
@@ -335,7 +340,7 @@ class ZG_B2B_SV_Stock {
 		self::resync_parent( $order );
 		// Objednávky přijaté v Eurofaktuře: lihoviny (odběratel S&V) i původní objednávka (zákazník, bez lihovin).
 		self::create_ef_order( $child );
-		self::sync_ef_customer_order( $order );
+		// Původní objednávku do Eurofaktury přenáší napojení e-shopu (se stejným číslem) – zde nic nezakládat.
 		return $child;
 	}
 
@@ -663,6 +668,74 @@ class ZG_B2B_SV_Stock {
 		$order->add_order_note( 'Eurofaktura.cz – synchronizace po rozdělení: ' . $txt . ' Zkontrolujte, že doklad na zákazníka už lihoviny neobsahuje.' );
 	}
 
+	/** Jde o požadavek REST API s klíčem Eurofaktury (popis klíče obsahuje „eurofaktura“, lze změnit filtrem)? */
+	public static function is_ef_rest_request() {
+		static $res = null;
+		if ( null !== $res ) {
+			return $res;
+		}
+		$res = false;
+		if ( ! defined( 'REST_REQUEST' ) || ! REST_REQUEST ) {
+			return $res;
+		}
+		$cands = array();
+		// phpcs:disable WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput
+		if ( ! empty( $_SERVER['PHP_AUTH_USER'] ) ) {
+			$cands[] = wp_unslash( $_SERVER['PHP_AUTH_USER'] );
+		}
+		foreach ( array( 'consumer_key', 'oauth_consumer_key' ) as $k ) {
+			if ( ! empty( $_GET[ $k ] ) ) {
+				$cands[] = wp_unslash( $_GET[ $k ] );
+			}
+		}
+		foreach ( array( 'HTTP_AUTHORIZATION', 'REDIRECT_HTTP_AUTHORIZATION' ) as $h ) {
+			if ( ! empty( $_SERVER[ $h ] ) && 0 === stripos( $_SERVER[ $h ], 'basic ' ) ) {
+				$dec = base64_decode( substr( wp_unslash( $_SERVER[ $h ] ), 6 ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions
+				if ( $dec && false !== strpos( $dec, ':' ) ) {
+					$cands[] = strstr( $dec, ':', true );
+				}
+			}
+		}
+		// phpcs:enable
+		$cands = array_filter( array_map( 'sanitize_text_field', $cands ) );
+		if ( ! $cands || ! function_exists( 'wc_api_hash' ) ) {
+			return $res;
+		}
+		global $wpdb;
+		$like   = '%' . $wpdb->esc_like( (string) apply_filters( 'zg_b2b_ef_rest_key_match', 'eurofaktura' ) ) . '%';
+		$hashes = $wpdb->get_col( $wpdb->prepare( "SELECT consumer_key FROM {$wpdb->prefix}woocommerce_api_keys WHERE description LIKE %s", $like ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		foreach ( $cands as $ck ) {
+			if ( in_array( wc_api_hash( $ck ), (array) $hashes, true ) ) {
+				$res = true;
+				break;
+			}
+		}
+		return $res;
+	}
+
+	/** Seznam objednávek pro Eurofakturu bez objednávek lihovin. */
+	public static function rest_hide_query( $args, $request ) {
+		if ( ! self::is_ef_rest_request() ) {
+			return $args;
+		}
+		$mq   = isset( $args['meta_query'] ) && is_array( $args['meta_query'] ) ? $args['meta_query'] : array();
+		$mq[] = array(
+			'relation' => 'OR',
+			array( 'key' => '_zg_sv_order', 'compare' => 'NOT EXISTS' ),
+			array( 'key' => '_zg_sv_order', 'value' => 'yes', 'compare' => '!=' ),
+		);
+		$args['meta_query'] = $mq; // phpcs:ignore WordPress.DB.SlowDBQuery
+		return $args;
+	}
+
+	/** Jednotlivá objednávka lihovin pro Eurofakturu: „neexistuje“ (404). */
+	public static function rest_hide_item( $response, $order, $request ) {
+		if ( $order instanceof WC_Order && 'yes' === $order->get_meta( '_zg_sv_order' ) && self::is_ef_rest_request() ) {
+			return new WP_Error( 'woocommerce_rest_shop_order_invalid_id', 'Invalid ID.', array( 'status' => 404 ) );
+		}
+		return $response;
+	}
+
 	/** Plugin Eurofaktura.cz nesmí dostat objednávku lihovin (fakturovalo by se zákazníkovi). */
 	public static function block_ef_webhook( $should, $webhook, $arg ) {
 		if ( ! $should || ! $webhook || ! self::is_ef_webhook( $webhook ) ) {
@@ -946,7 +1019,23 @@ class ZG_B2B_SV_Stock {
 	 * @return string|WP_Error  Číslo v Eurofaktuře.
 	 */
 	private static function ef_order_put( WC_Order $order, array $doc, $meta_key, $note ) {
-		$wc_number     = (string) $order->get_order_number();
+		$wc_number = (string) $order->get_order_number();
+		// Existuje už v Eurofaktuře objednávka se stejným číslem (např. ji přeneslo napojení e-shopu)?
+		$found = ZG_B2B_EF_Client::call( 'SalesOrderGet', array( 'number' => $wc_number ) );
+		$found = is_wp_error( $found ) ? array() : (array) $found;
+		if ( ZG_B2B_EF_Client::find( $found, array( 'number' ) ) ) {
+			$buyer = (string) ZG_B2B_EF_Client::find( $found, array( 'buyerName' ) );
+			$fdate = (string) ZG_B2B_EF_Client::find( $found, array( 'date' ) );
+			$fid   = (string) ZG_B2B_EF_Client::find( $found, array( 'documentID' ) );
+			if ( '_zg_sv_ef_order' === $meta_key && false === mb_stripos( $buyer, 'S & V' ) && false === mb_stripos( $buyer, 'S&V' ) ) {
+				$order->add_order_note( 'Eurofaktura: objednávka č. ' . $wc_number . ' už v Eurofaktuře existuje s odběratelem „' . $buyer . '“ (přenesena napojením e-shopu). Smažte ji v Eurofaktuře a pak klikněte na „Založit v Eurofaktuře“.' );
+				return new WP_Error( 'zg_sv', 'Objednávka už v Eurofaktuře existuje s jiným odběratelem.' );
+			}
+			$order->update_meta_data( $meta_key, array( 'number' => $wc_number, 'date' => substr( $fdate, 0, 10 ), 'id' => $fid ) );
+			$order->save();
+			$order->add_order_note( 'Eurofaktura: objednávka č. ' . $wc_number . ' už v Eurofaktuře je (odběratel ' . $buyer . ') – nic se nezakládá.' );
+			return $wc_number;
+		}
 		$doc['number'] = $wc_number;
 		$result        = ZG_B2B_EF_Client::call( 'SalesOrderImport', array( 'importType' => 'createOrUpdate', 'SalesOrder' => $doc ) );
 		if ( is_wp_error( $result ) ) {

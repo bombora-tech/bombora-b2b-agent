@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.25.8] - 2026-11-30
+
+### Opraveno
+- S&V STOCK: napojení e-shopu v Eurofaktuře si stahovalo objednávku lihovin přes WooCommerce REST API a zakládalo ji jako objednávku zákazníka (odběratel zákazník, sklad FLASH SERVICES, bez poznámky). Požadavkům REST API s klíčem Eurofaktury (popis klíče obsahuje „eurofaktura“, filtr `zg_b2b_ef_rest_key_match`) se teď objednávky lihovin nezobrazují (seznam je vynechá, detail vrátí 404).
+- Původní objednávku už B2B Agent při rozdělení do Eurofaktury nezakládá – přenáší ji napojení e-shopu se stejným číslem (dříve vznikala dvakrát).
+- Před založením objednávky přijaté se ověří, zda už v Eurofaktuře není se stejným číslem: u původní objednávky se jen převezme, u objednávky lihovin s jiným odběratelem než S&V se nic nezaloží a poznámka řekne, co smazat.
+
 ## [1.25.7] - 2026-11-30
 
 ### Opraveno
