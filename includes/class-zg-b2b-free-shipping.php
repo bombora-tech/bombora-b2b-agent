@@ -1,0 +1,415 @@
+<?php
+/**
+ * Modul: Doprava zdarma – centrální hranice pro každou zónu dopravy v CZK i EUR.
+ *
+ * Jedna tabulka (Bombora → B2B Agent → Doprava zdarma):
+ *  - hranice dopravy zdarma pro každou zónu WooCommerce, pevně v CZK i EUR (bez kurzu),
+ *  - volitelně ceny dopravy podle hodnoty objednávky (pevně v CZK i EUR),
+ *  - porovnává se vždy mezisoučet zboží BEZ DPH po slevách (celý košík, včetně lihovin a piva).
+ *
+ * Funguje nad libovolnou metodou (Flexible Shipping, paušál, nativní „Doprava zdarma“):
+ *  - placené metody zóny dostanou po dosažení hranice cenu 0,
+ *  - nativní „Doprava zdarma“ (min. částka) se zobrazí podle hranice z modulu,
+ *  - osobní odběr se nemění.
+ *
+ * Hodnoty pro web: [zg_free_shipping zone="nl"], [zg_free_shipping_table],
+ * v košíku a pokladně řádek „Do dopravy zdarma zbývá …“.
+ */
+
+defined( 'ABSPATH' ) || exit;
+
+class ZG_B2B_Free_Shipping {
+
+	/** Metody, kterých se modul nikdy nedotkne. */
+	const SKIP_METHODS = array( 'local_pickup', 'pickup_location', 'legacy_local_pickup' );
+
+	public static function defaults() {
+		return array(
+			'fs_module'    => 'no',
+			'fs_rate'      => '25',
+			'fs_remaining' => 'yes',
+			'fs_zones'     => array(),
+		);
+	}
+
+	public static function enabled() {
+		if ( defined( 'ZG_B2B_FS_DISABLE' ) && ZG_B2B_FS_DISABLE ) {
+			return false;
+		}
+		return 'yes' === zg_b2b_opt( 'fs_module' );
+	}
+
+	public static function init() {
+		add_shortcode( 'zg_free_shipping', array( __CLASS__, 'sc_threshold' ) );
+		add_shortcode( 'zg_free_shipping_table', array( __CLASS__, 'sc_table' ) );
+
+		if ( ! self::enabled() ) {
+			return;
+		}
+		add_filter( 'woocommerce_package_rates', array( __CLASS__, 'package_rates' ), 999, 2 );
+		add_filter( 'woocommerce_shipping_free_shipping_is_available', array( __CLASS__, 'native_free_available' ), 20, 3 );
+		add_filter( 'woocommerce_cart_shipping_method_full_label', array( __CLASS__, 'label' ), 20, 2 );
+		add_action( 'woocommerce_cart_totals_after_shipping', array( __CLASS__, 'remaining_row' ) );
+		add_action( 'woocommerce_review_order_after_shipping', array( __CLASS__, 'remaining_row' ) );
+	}
+
+	/* ---------------------------------------------------------------------
+	 * Data
+	 * ------------------------------------------------------------------- */
+
+	/** Nastavení zón (klíč = ID zóny WooCommerce). */
+	public static function zones() {
+		$z = zg_b2b_opt( 'fs_zones' );
+		return is_array( $z ) ? $z : array();
+	}
+
+	/** Je aktivní měna EUR? (WCML) */
+	private static function is_eur() {
+		return 'EUR' === get_woocommerce_currency();
+	}
+
+	private static function rate() {
+		$r = (float) str_replace( ',', '.', (string) zg_b2b_opt( 'fs_rate' ) );
+		return $r > 0 ? $r : 25.0;
+	}
+
+	/** Částka v aktivní měně: EUR pevně, prázdné EUR = CZK / kurz (zaokrouhleno na celé €). */
+	private static function amount( $czk, $eur ) {
+		if ( '' === $czk || null === $czk ) {
+			return null;
+		}
+		if ( ! self::is_eur() ) {
+			return (float) $czk;
+		}
+		if ( '' !== $eur && null !== $eur ) {
+			return (float) $eur;
+		}
+		return round( (float) $czk / self::rate() );
+	}
+
+	/** Hranice dopravy zdarma zóny v aktivní měně (null = bez hranice). */
+	public static function threshold( $zone_id ) {
+		$zones = self::zones();
+		if ( ! isset( $zones[ $zone_id ] ) ) {
+			return null;
+		}
+		return self::amount( $zones[ $zone_id ]['czk'], $zones[ $zone_id ]['eur'] );
+	}
+
+	/** Mezisoučet zboží bez DPH po slevách (celý košík) v aktivní měně. */
+	public static function cart_value() {
+		if ( ! function_exists( 'WC' ) || ! WC()->cart ) {
+			return 0.0;
+		}
+		return max( 0.0, (float) WC()->cart->get_subtotal() - (float) WC()->cart->get_discount_total() );
+	}
+
+	private static function zone_id_for_package( $package ) {
+		if ( empty( $package['destination']['country'] ) ) {
+			return null;
+		}
+		$zone = WC_Shipping_Zones::get_zone_matching_package( $package );
+		return $zone ? (int) $zone->get_id() : null;
+	}
+
+	/** Zóna podle aktuální doručovací adresy v košíku. */
+	private static function current_zone_id() {
+		if ( ! WC()->cart ) {
+			return null;
+		}
+		$packages = WC()->cart->get_shipping_packages();
+		return $packages ? self::zone_id_for_package( reset( $packages ) ) : null;
+	}
+
+	/** Cena dopravy podle hodnoty objednávky (pásma ze zóny), null = ponechat cenu metody. */
+	private static function tier_cost( $zone_id, $value ) {
+		$zones = self::zones();
+		if ( empty( $zones[ $zone_id ]['tiers'] ) ) {
+			return null;
+		}
+		$cost = null;
+		$best = -1;
+		foreach ( $zones[ $zone_id ]['tiers'] as $t ) {
+			$from = self::amount( $t['from_czk'], $t['from_eur'] );
+			if ( null !== $from && $value >= $from && $from > $best ) {
+				$best = $from;
+				$cost = self::amount( $t['cost_czk'], $t['cost_eur'] );
+			}
+		}
+		return $cost;
+	}
+
+	/* ---------------------------------------------------------------------
+	 * Doprava
+	 * ------------------------------------------------------------------- */
+
+	public static function package_rates( $rates, $package ) {
+		$zone_id = self::zone_id_for_package( $package );
+		if ( null === $zone_id ) {
+			return $rates;
+		}
+		$limit = self::threshold( $zone_id );
+		$value = self::cart_value();
+		$free  = null !== $limit && $value >= $limit;
+		$tier  = $free ? null : self::tier_cost( $zone_id, $value );
+		if ( ! $free && null === $tier ) {
+			return $rates;
+		}
+		foreach ( $rates as $rate ) {
+			if ( in_array( $rate->get_method_id(), self::SKIP_METHODS, true ) || 'free_shipping' === $rate->get_method_id() ) {
+				continue;
+			}
+			self::set_cost( $rate, $free ? 0.0 : (float) $tier );
+		}
+		return $rates;
+	}
+
+	private static function set_cost( $rate, $cost ) {
+		$taxable = false;
+		$method  = WC_Shipping_Zones::get_shipping_method( $rate->get_instance_id() );
+		if ( $method && isset( $method->tax_status ) ) {
+			$taxable = 'taxable' === $method->tax_status;
+		} else {
+			$taxable = array_sum( (array) $rate->get_taxes() ) > 0;
+		}
+		$rate->set_cost( wc_format_decimal( $cost, wc_get_price_decimals() ) );
+		$rate->set_taxes( $taxable && $cost > 0 && wc_tax_enabled() ? WC_Tax::calc_shipping_tax( $cost, WC_Tax::get_shipping_tax_rates() ) : array() );
+	}
+
+	/** Nativní metoda „Doprava zdarma“: dostupnost podle hranice z modulu. */
+	public static function native_free_available( $available, $package, $method = null ) {
+		if ( $method && isset( $method->requires ) && ! in_array( $method->requires, array( '', 'min_amount' ), true ) ) {
+			return $available; // Metoda vázaná na kupón – ponechat.
+		}
+		$zone_id = self::zone_id_for_package( $package );
+		$limit   = null === $zone_id ? null : self::threshold( $zone_id );
+		return null === $limit ? $available : self::cart_value() >= $limit;
+	}
+
+	public static function label( $label, $rate ) {
+		if ( (float) $rate->get_cost() > 0 || in_array( $rate->get_method_id(), self::SKIP_METHODS, true ) ) {
+			return $label;
+		}
+		if ( preg_match( '/zdarma|free|kostenlos|gratis/iu', wp_strip_all_tags( $label ) ) ) {
+			return $label;
+		}
+		return $label . ': <strong class="zg-fs-free">' . esc_html__( 'zdarma', 'zg-b2b' ) . '</strong>';
+	}
+
+	/** Řádek „Do dopravy zdarma zbývá …“ v košíku a pokladně. */
+	public static function remaining_row() {
+		if ( 'yes' !== zg_b2b_opt( 'fs_remaining' ) || ! zg_b2b_can_see_prices() ) {
+			return;
+		}
+		$zone_id = self::current_zone_id();
+		$limit   = null === $zone_id ? null : self::threshold( $zone_id );
+		if ( null === $limit ) {
+			return;
+		}
+		$left = $limit - self::cart_value();
+		if ( $left <= 0 ) {
+			return;
+		}
+		$pct = $limit > 0 ? min( 100, max( 0, round( self::cart_value() / $limit * 100 ) ) ) : 0;
+		printf(
+			'<tr class="zg-fs-remaining"><td colspan="2"><div class="zg-fs-remaining__text">%s</div><div class="zg-fs-remaining__bar"><span style="width:%d%%"></span></div></td></tr>',
+			wp_kses_post( sprintf( /* translators: %s: částka */ __( 'Do dopravy zdarma zbývá %s bez DPH', 'zg-b2b' ), '<strong>' . wc_price( $left ) . '</strong>' ) ),
+			(int) $pct
+		);
+	}
+
+	/* ---------------------------------------------------------------------
+	 * Shortcody
+	 * ------------------------------------------------------------------- */
+
+	private static function find_zone( $key ) {
+		$key = strtolower( trim( (string) $key ) );
+		foreach ( self::zones() as $id => $z ) {
+			if ( $key === (string) $id || ( '' !== $z['code'] && $key === strtolower( $z['code'] ) ) ) {
+				return (int) $id;
+			}
+		}
+		return null;
+	}
+
+	private static function zone_label( $id, $z ) {
+		$l = zg_b2b_is_en() ? $z['label_en'] : $z['label_cs'];
+		if ( '' === $l ) {
+			$l = $z['label_cs'];
+		}
+		if ( '' === $l ) {
+			$zone = WC_Shipping_Zones::get_zone( $id );
+			$l    = $zone ? $zone->get_zone_name() : '';
+		}
+		return $l;
+	}
+
+	/** [zg_free_shipping zone="nl" vat="1"] → „1 000,00 €“ (podle aktivní měny). */
+	public static function sc_threshold( $atts ) {
+		$a  = shortcode_atts( array( 'zone' => '', 'vat' => '0' ), $atts, 'zg_free_shipping' );
+		$id = self::find_zone( $a['zone'] );
+		$v  = null === $id ? null : self::threshold( $id );
+		if ( null === $v ) {
+			return '';
+		}
+		$out = wc_price( $v, array( 'decimals' => 0 ) );
+		if ( '1' === (string) $a['vat'] ) {
+			$out .= ' ' . esc_html__( 'bez DPH', 'zg-b2b' );
+		}
+		return $out;
+	}
+
+	/** [zg_free_shipping_table] → tabulka zón s hranicí dopravy zdarma. */
+	public static function sc_table() {
+		$rows = '';
+		foreach ( self::zones() as $id => $z ) {
+			$v = self::threshold( $id );
+			if ( null === $v || 'yes' !== $z['show'] ) {
+				continue;
+			}
+			$rows .= '<tr><td>' . esc_html( self::zone_label( $id, $z ) ) . '</td><td>' . wc_price( $v, array( 'decimals' => 0 ) ) . '</td></tr>';
+		}
+		if ( '' === $rows ) {
+			return '';
+		}
+		return '<table class="zg-fs-table"><thead><tr><th>' . esc_html__( 'Doručení', 'zg-b2b' ) . '</th><th>' . esc_html__( 'Doprava zdarma od (bez DPH)', 'zg-b2b' ) . '</th></tr></thead><tbody>' . $rows . '</tbody></table>';
+	}
+
+	/* ---------------------------------------------------------------------
+	 * Nastavení
+	 * ------------------------------------------------------------------- */
+
+	/** Všechny zóny WooCommerce (vč. „Ostatní lokality“). */
+	private static function wc_zones() {
+		$out = array();
+		foreach ( WC_Shipping_Zones::get_zones() as $z ) {
+			$out[ (int) $z['id'] ] = array( 'name' => $z['zone_name'], 'where' => wp_strip_all_tags( $z['formatted_zone_location'] ) );
+		}
+		$out[0] = array( 'name' => 'Ostatní lokality', 'where' => 'zóna pro adresy mimo ostatní zóny' );
+		return $out;
+	}
+
+	private static function num( $v ) {
+		$v = str_replace( array( ' ', "\xc2\xa0", ',' ), array( '', '', '.' ), trim( (string) $v ) );
+		return is_numeric( $v ) && (float) $v >= 0 ? (string) ( 0 + $v ) : '';
+	}
+
+	/** Řádky „od CZK | od EUR | cena CZK | cena EUR“. */
+	private static function parse_tiers( $text ) {
+		$tiers = array();
+		foreach ( preg_split( '/\r\n|\r|\n/', (string) $text ) as $line ) {
+			$p = array_map( 'trim', explode( '|', $line ) );
+			if ( count( $p ) < 3 || '' === self::num( $p[0] ) || '' === self::num( $p[2] ) ) {
+				continue;
+			}
+			$tiers[] = array(
+				'from_czk' => self::num( $p[0] ),
+				'from_eur' => self::num( $p[1] ),
+				'cost_czk' => self::num( $p[2] ),
+				'cost_eur' => isset( $p[3] ) ? self::num( $p[3] ) : '',
+			);
+		}
+		usort( $tiers, function ( $a, $b ) { return (float) $a['from_czk'] <=> (float) $b['from_czk']; } );
+		return $tiers;
+	}
+
+	private static function tiers_text( $tiers ) {
+		$l = array();
+		foreach ( (array) $tiers as $t ) {
+			$l[] = $t['from_czk'] . ' | ' . $t['from_eur'] . ' | ' . $t['cost_czk'] . ' | ' . $t['cost_eur'];
+		}
+		return implode( "\n", $l );
+	}
+
+	public static function sanitize( $in, $old ) {
+		$out              = array();
+		$out['fs_module'] = defined( 'ZG_B2B_FS_DISABLE' ) && ZG_B2B_FS_DISABLE ? ( isset( $old['fs_module'] ) ? $old['fs_module'] : 'no' ) : ( empty( $in['fs_module'] ) ? 'no' : 'yes' );
+		if ( empty( $in['fs_present'] ) ) {
+			// Uložení bez této záložky → hodnoty neměnit.
+			foreach ( self::defaults() as $k => $v ) {
+				$out[ $k ] = isset( $old[ $k ] ) ? $old[ $k ] : $v;
+			}
+			return $out;
+		}
+		$rate                = self::num( isset( $in['fs_rate'] ) ? $in['fs_rate'] : '' );
+		$out['fs_rate']      = '' !== $rate && (float) $rate > 0 ? $rate : '25';
+		$out['fs_remaining'] = empty( $in['fs_remaining'] ) ? 'no' : 'yes';
+		$out['fs_zones']     = array();
+		foreach ( ( isset( $in['fs_zones'] ) ? (array) $in['fs_zones'] : array() ) as $id => $z ) {
+			$row = array(
+				'czk'      => self::num( isset( $z['czk'] ) ? $z['czk'] : '' ),
+				'eur'      => self::num( isset( $z['eur'] ) ? $z['eur'] : '' ),
+				'code'     => sanitize_key( isset( $z['code'] ) ? $z['code'] : '' ),
+				'label_cs' => sanitize_text_field( isset( $z['label_cs'] ) ? $z['label_cs'] : '' ),
+				'label_en' => sanitize_text_field( isset( $z['label_en'] ) ? $z['label_en'] : '' ),
+				'show'     => empty( $z['show'] ) ? 'no' : 'yes',
+				'tiers'    => self::parse_tiers( isset( $z['tiers'] ) ? $z['tiers'] : '' ),
+			);
+			if ( '' === $row['czk'] && ! $row['tiers'] && '' === $row['code'] ) {
+				continue;
+			}
+			$out['fs_zones'][ absint( $id ) ] = $row;
+		}
+		// Uložené ceny dopravy v košících zneplatnit.
+		if ( class_exists( 'WC_Cache_Helper' ) ) {
+			WC_Cache_Helper::get_transient_version( 'shipping', true );
+		}
+		return $out;
+	}
+
+	public static function render_settings( $s ) {
+		$saved = is_array( $s['fs_zones'] ) ? $s['fs_zones'] : array();
+		$off   = defined( 'ZG_B2B_FS_DISABLE' ) && ZG_B2B_FS_DISABLE;
+		?>
+		<h2>Modul: Doprava zdarma (CZK / EUR)</h2>
+		<p>Jedno místo pro hranice dopravy zdarma všech zón. Porovnává se <strong>hodnota zboží bez DPH po slevách</strong> (celý košík vč. lihovin a piva) v měně, kterou zákazník právě používá – EUR se nepřepočítává kurzem, platí částka zadaná zde.
+		Po dosažení hranice dostanou všechny placené metody zóny (Flexible Shipping, paušál…) cenu 0; nativní metoda „Doprava zdarma“ se zobrazí podle hranice zde. Osobní odběr se nemění.</p>
+		<input type="hidden" name="zg_b2b_settings[fs_present]" value="1">
+		<table class="form-table" role="presentation">
+			<tr><th scope="row">Modul</th><td>
+				<label><input type="checkbox" name="zg_b2b_settings[fs_module]" value="1" <?php checked( 'yes', $s['fs_module'] ); ?> <?php disabled( $off ); ?>> Zapnout modul</label>
+				<p class="description">Vypnuto = doprava se počítá jen podle nastavení metod ve WooCommerce. Nouzové vypnutí: <code>define( 'ZG_B2B_FS_DISABLE', true );</code> ve <code>wp-config.php</code>.</p>
+			</td></tr>
+			<tr><th scope="row">Kurz pro prázdné EUR</th><td>
+				<input type="text" style="width:90px" name="zg_b2b_settings[fs_rate]" value="<?php echo esc_attr( $s['fs_rate'] ); ?>"> Kč / €
+				<p class="description">Použije se jen tam, kde EUR necháte prázdné (CZK / kurz, zaokrouhleno na celá €).</p>
+			</td></tr>
+			<tr><th scope="row">Košík a pokladna</th><td>
+				<label><input type="checkbox" name="zg_b2b_settings[fs_remaining]" value="1" <?php checked( 'yes', $s['fs_remaining'] ); ?>> Zobrazit „Do dopravy zdarma zbývá …“ s ukazatelem (podle zóny doručovací adresy)</label>
+			</td></tr>
+		</table>
+
+		<table class="widefat striped zg-fs-zones">
+			<thead><tr>
+				<th>Zóna WooCommerce</th>
+				<th>Zdarma od (Kč)</th>
+				<th>Zdarma od (€)</th>
+				<th>Kód / název na webu</th>
+				<th>Cena podle hodnoty objednávky<br><span style="font-weight:400;color:#646970">od Kč | od € | cena Kč | cena € (bez DPH)</span></th>
+			</tr></thead>
+			<tbody>
+			<?php
+			foreach ( self::wc_zones() as $id => $wz ) :
+				$z = isset( $saved[ $id ] ) ? $saved[ $id ] : array( 'czk' => '', 'eur' => '', 'code' => '', 'label_cs' => '', 'label_en' => '', 'show' => 'yes', 'tiers' => array() );
+				$n = 'zg_b2b_settings[fs_zones][' . (int) $id . ']';
+				?>
+				<tr>
+					<td><strong><?php echo esc_html( $wz['name'] ); ?></strong> <span style="color:#888">#<?php echo (int) $id; ?></span><br><small><?php echo esc_html( $wz['where'] ); ?></small></td>
+					<td><input type="text" style="width:100px" name="<?php echo esc_attr( $n ); ?>[czk]" value="<?php echo esc_attr( $z['czk'] ); ?>" placeholder="—"></td>
+					<td><input type="text" style="width:80px" name="<?php echo esc_attr( $n ); ?>[eur]" value="<?php echo esc_attr( $z['eur'] ); ?>" placeholder="—"></td>
+					<td>
+						<input type="text" style="width:90px" name="<?php echo esc_attr( $n ); ?>[code]" value="<?php echo esc_attr( $z['code'] ); ?>" placeholder="kód"><br>
+						<input type="text" style="width:190px;margin-top:4px" name="<?php echo esc_attr( $n ); ?>[label_cs]" value="<?php echo esc_attr( $z['label_cs'] ); ?>" placeholder="Název CZ (např. Praha)"><br>
+						<input type="text" style="width:190px;margin-top:4px" name="<?php echo esc_attr( $n ); ?>[label_en]" value="<?php echo esc_attr( $z['label_en'] ); ?>" placeholder="Název EN (např. Prague)"><br>
+						<label style="font-size:12px"><input type="checkbox" name="<?php echo esc_attr( $n ); ?>[show]" value="1" <?php checked( 'yes', $z['show'] ); ?>> v tabulce na webu</label>
+					</td>
+					<td><textarea rows="3" style="width:100%;min-width:230px;font-family:monospace" name="<?php echo esc_attr( $n ); ?>[tiers]" placeholder="0 | 0 | 3500 | 140&#10;15000 | 600 | 3000 | 120"><?php echo esc_textarea( self::tiers_text( $z['tiers'] ) ); ?></textarea></td>
+				</tr>
+			<?php endforeach; ?>
+			</tbody>
+		</table>
+		<p class="description">Prázdná hranice = zóna bez dopravy zdarma z modulu. Ceny podle hodnoty objednávky jsou volitelné: vyplněné pásmo přepíše cenu metody (např. Flexible Shipping) pevnou částkou v Kč / €; prázdné = cena se počítá jako dosud (např. podle hmotnosti).<br>
+		Na webu: <code>[zg_free_shipping zone="kód"]</code> → hranice v aktuální měně (<code>vat="1"</code> přidá „bez DPH“), <code>[zg_free_shipping_table]</code> → tabulka zón (CZ/EN).</p>
+		<?php
+	}
+}

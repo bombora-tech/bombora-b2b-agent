@@ -1275,3 +1275,16 @@ msgstr "Per S&V invoice"
 
 msgid "splatnost viz faktura"
 msgstr "due date per invoice"
+
+msgid "zdarma"
+msgstr "free"
+
+#, php-format
+msgid "Do dopravy zdarma zbývá %s bez DPH"
+msgstr "Add %s (excl. VAT) more for free shipping"
+
+msgid "bez DPH"
+msgstr "excl. VAT"
+
+msgid "Doprava zdarma od (bez DPH)"
+msgstr "Free shipping from (excl. VAT)"

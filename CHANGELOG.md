@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.25.0] - 2026-11-30
+
+### Přidáno
+- **Modul Doprava zdarma (CZK / EUR)** – nová záložka Bombora → B2B Agent → Doprava zdarma. Jedna tabulka hranic dopravy zdarma pro všechny zóny WooCommerce, pevně v Kč i v € (EUR se nepřepočítává kurzem; prázdné € = Kč / nastavený kurz).
+- Porovnává se **hodnota zboží bez DPH po slevách** (celý košík vč. lihovin a piva) – nezávisle na tom, zda web zobrazuje ceny s DPH.
+- Po dosažení hranice dostanou všechny placené metody zóny (Flexible Shipping, paušál…) cenu 0 a popisek „zdarma“; nativní „Doprava zdarma“ se zobrazí podle hranice z modulu. Osobní odběr se nemění.
+- Volitelně **ceny dopravy podle hodnoty objednávky** pro zónu, pevně v Kč i € (např. NL: do 15 000 Kč / 600 € → 3 500 Kč / 140 €, dále 3 000 Kč / 120 €).
+- Košík a pokladna: řádek „Do dopravy zdarma zbývá … bez DPH“ s ukazatelem podle zóny doručovací adresy (CZ+EN).
+- Shortcody `[zg_free_shipping zone="kód"]` (hranice v aktuální měně) a `[zg_free_shipping_table]` (tabulka zón CZ/EN) – stránka Doprava, VOP, patička; po změně v nastavení se částky změní všude.
+- Nouzové vypnutí: `define( 'ZG_B2B_FS_DISABLE', true );` ve `wp-config.php`.
+
 ## [1.24.2] - 2026-11-28
 
 ### Změněno

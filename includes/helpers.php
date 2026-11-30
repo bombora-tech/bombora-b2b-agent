@@ -11,7 +11,8 @@ function zg_b2b_eu_countries() {
 
 function zg_b2b_defaults() {
 	$sv = class_exists( 'ZG_B2B_SV_Stock' ) ? ZG_B2B_SV_Stock::defaults() : array();
-	return $sv + array(
+	$fs = class_exists( 'ZG_B2B_Free_Shipping' ) ? ZG_B2B_Free_Shipping::defaults() : array();
+	return $sv + $fs + array(
 		'allowed_countries'       => array( 'CZ' ),
 		'cz_categories'           => array(),
 		'block_foreign_customers' => 'yes',

@@ -115,6 +115,9 @@ class ZG_B2B_Settings {
 		if ( class_exists( 'ZG_B2B_SV_Stock' ) ) {
 			$out = array_merge( $out, ZG_B2B_SV_Stock::sanitize( $in, $old ) );
 		}
+		if ( class_exists( 'ZG_B2B_Free_Shipping' ) ) {
+			$out = array_merge( $out, ZG_B2B_Free_Shipping::sanitize( $in, $old ) );
+		}
 
 		$out['tag_name'] = isset( $in['tag_name'] ) && '' !== trim( $in['tag_name'] ) ? sanitize_text_field( $in['tag_name'] ) : $d['tag_name'];
 
@@ -393,6 +396,12 @@ class ZG_B2B_Settings {
 				</div>
 				</div>
 
+				<div class="zg-adm-panel" data-tab="doprava">
+				<div class="zg-adm-card">
+				<?php ZG_B2B_Free_Shipping::render_settings( $s ); ?>
+				</div>
+				</div>
+
 				<div class="zg-adm-panel" data-tab="sv">
 				<div class="zg-adm-card">
 				<?php ZG_B2B_SV_Stock::render_settings( $s ); ?>
@@ -426,6 +435,8 @@ class ZG_B2B_Settings {
 					<tr><td><code>[zg_b2b_register_button]</code></td><td>Tlačítko „Registrovat firmu“. Parametry: <code>text="…"</code>, <code>variant="primary|outline|light"</code>, <code>size="sm|lg"</code>. Přihlášeným se nezobrazí.</td></tr>
 					<tr><td><code>[zg_b2b_price_gate]</code></td><td>Box „Velkoobchodní ceny pro registrované partnery“ s tlačítky – na kartu produktu místo ceny/košíku (jen pro nepřihlášené).</td></tr>
 					<tr><td><code>[zg_cz_only_notice]</code></td><td>Upozornění „Doručení pouze v ČR“ na kartě produktu (jen u produktů se štítkem).</td></tr>
+					<tr><td><code>[zg_free_shipping zone="kód"]</code></td><td>Hranice dopravy zdarma zóny v aktuální měně (Kč / €). <code>vat="1"</code> přidá „bez DPH“. Kódy zón: záložka Doprava zdarma.</td></tr>
+					<tr><td><code>[zg_free_shipping_table]</code></td><td>Tabulka „Doručení / Doprava zdarma od“ pro všechny zóny (CZ/EN, Kč/€) – např. na stránku Doprava.</td></tr>
 					<tr><td><code>[zg_cz_only_badge]</code></td><td>Malý štítek „Pouze ČR“ do výpisu produktů / Query loop.</td></tr>
 				</tbody>
 			</table>
@@ -444,6 +455,7 @@ class ZG_B2B_Settings {
 			'prehled'     => 'Přehled',
 			'partneri'    => 'Partneři a registrace',
 			'doruceni'    => 'Doručení lihovin',
+			'doprava'     => 'Doprava zdarma',
 			'eurofaktura' => 'Eurofaktura a doklady',
 			'sv'          => 'S&V STOCK',
 			'nastroje'    => 'Nástroje',
@@ -474,6 +486,7 @@ class ZG_B2B_Settings {
 			array( 'doruceni', 'Doručení lihovin', self::badge( $tagged > 0, $tagged . ' produktů', 'Bez produktů', true ), 'Štítek „' . zg_b2b_tag_name() . '“ – doručení jen do povolených zemí', null ),
 			array( 'eurofaktura', 'Platba na fakturu', self::badge( $gw_on && $ef_api, 'Aktivní', $gw_on ? 'Chybí API údaje' : 'Vypnuto', $gw_on ), 'Proforma přes Eurofaktura API, po zaplacení faktura', null ),
 			array( 'eurofaktura', 'Doklady v Můj účet', self::badge( ZG_B2B_EF_Connector::enabled() && $ef_plug, 'Zapnuto', ZG_B2B_EF_Connector::enabled() ? 'Plugin Eurofaktura nepřipojen' : 'Vypnuto', ZG_B2B_EF_Connector::enabled() ), 'Faktury a opravné doklady z pluginu Eurofaktura.cz', null ),
+			array( 'doprava', 'Doprava zdarma', self::badge( ZG_B2B_Free_Shipping::enabled(), count( ZG_B2B_Free_Shipping::zones() ) . ' zón', 'Vypnuto' ), 'Hranice dopravy zdarma pro každou zónu v Kč i €', null ),
 			array( 'sv', 'S&V STOCK – lihoviny', self::badge( ZG_B2B_SV_Stock::enabled() ), 'Rozdělení objednávky, faktura pro S&V, faktura S&V zákazníkovi', null ),
 		);
 		echo '<div class="zg-adm-grid">';
