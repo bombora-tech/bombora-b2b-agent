@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.25.4] - 2026-11-30
+
+### Přidáno
+- S&V STOCK: po rozdělení se objednávka lihovin automaticky založí v Eurofaktuře jako **objednávka přijatá** (SalesOrder) s odběratelem S&V STOCK, skladem S&V a konečným zákazníkem v poznámce. U dříve rozdělených objednávek tlačítko „Založit v Eurofaktuře“ v boxu S&V STOCK. Zákazník ji nevidí; plugin Eurofaktura.cz objednávku lihovin dál nedostává (žádná faktura zákazníkovi).
+
+### Opraveno
+- Faktura Bombora → S&V: chyba Eurofaktury „Document cannot be issued retroactively…“ (v číselné řadě je doklad s pozdějším datem) – doklad se automaticky vystaví s nejbližším povoleným datem, splatnost se posune o stejný počet dní; do poznámky objednávky se zapíše.
+- Objednávka lihovin s položkou bez DPH (zdanitelný produkt): DPH se při rozdělení / přepočtu / vystavení dokladu dopočítá podle sazby produktu (respektuje osvobození od DPH). Dříve by faktura pro S&V vyšla s 0 % DPH.
+
 ## [1.25.3] - 2026-11-30
 
 ### Opraveno

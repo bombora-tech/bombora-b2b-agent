@@ -331,6 +331,8 @@ class ZG_B2B_SV_Stock {
 		self::no_emails( false );
 
 		self::resync_parent( $order );
+		// Objednávka přijatá v Eurofaktuře (odběratel S&V) – aby byla objednávka lihovin v Eurofaktuře vidět.
+		self::create_ef_order( $child );
 		return $child;
 	}
 
@@ -394,6 +396,10 @@ class ZG_B2B_SV_Stock {
 		$parent->save();
 
 		$warn = array();
+		$efo  = $child->get_meta( '_zg_sv_ef_order' );
+		if ( is_array( $efo ) && ! empty( $efo['number'] ) ) {
+			$warn[] = 'v Eurofaktuře zůstala objednávka přijatá č. ' . $efo['number'] . ' (S&V) – stornujte ji';
+		}
 		$ef   = $child->get_meta( '_zg_sv_ef_invoice' );
 		if ( $ef ) {
 			$warn[] = 'v Eurofaktuře zůstala faktura pro S&V č. ' . $ef['number'] . ' – stornujte ji';
@@ -422,8 +428,28 @@ class ZG_B2B_SV_Stock {
 	 * nezávisí na adrese) a objednávku uloží; calculate_totals( false ) pak spočítá celkem.
 	 */
 	public static function recalc( WC_Order $order ) {
+		if ( self::missing_tax( $order ) ) {
+			// Položka zdanitelného produktu bez DPH → spočítat DPH podle sazby produktu a adresy
+			// (respektuje osvobození od DPH objednávky, meta is_vat_exempt).
+			$order->calculate_totals( true );
+			return;
+		}
 		$order->update_taxes();
 		$order->calculate_totals( false );
+	}
+
+	/** Má objednávka položku zdanitelného produktu s nulovou DPH (při zapnutých daních)? */
+	private static function missing_tax( WC_Order $order ) {
+		if ( ! wc_tax_enabled() || 'yes' === $order->get_meta( 'is_vat_exempt' ) ) {
+			return false;
+		}
+		foreach ( $order->get_items() as $item ) {
+			$p = $item instanceof WC_Order_Item_Product ? $item->get_product() : null;
+			if ( $p && 'taxable' === $p->get_tax_status() && (float) $item->get_total() > 0 && abs( (float) $item->get_total_tax() ) < 0.001 ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** Přepočítat obě části rozdělené objednávky; vrací [ ID => [ staré, nové ] ] u změněných. */
@@ -785,10 +811,8 @@ class ZG_B2B_SV_Stock {
 		$order->save_meta_data();
 	}
 
-	public static function create_ef_invoice( WC_Order $order ) {
-		if ( $order->get_meta( '_zg_sv_ef_invoice' ) ) {
-			return new WP_Error( 'zg_sv', 'Faktura pro S&V už existuje.' );
-		}
+	/** Doklad pro Eurofakturu: odběratel S&V, položky 1:1 z objednávky, sklad S&V, konečný zákazník v poznámce. */
+	private static function ef_doc( WC_Order $order ) {
 		// Položky 1:1 z objednávky (cena bez DPH po slevách), bez dopravy.
 		$items = array();
 		foreach ( $order->get_items() as $item ) {
@@ -851,8 +875,88 @@ class ZG_B2B_SV_Stock {
 				$doc[ $wf ] = $wv;
 			}
 		}
+		return $doc;
+	}
+
+	/**
+	 * Vytvoří doklad v Eurofaktuře. Odmítne-li Eurofaktura dnešní datum, protože v číselné
+	 * řadě už je doklad s pozdějším datem („Document cannot be issued retroactively…“),
+	 * zopakuje se jednou s tímto datem (splatnost se posune o stejný počet dní).
+	 */
+	private static function ef_create( $method, $key, array $doc, WC_Order $order ) {
+		$result = ZG_B2B_EF_Client::call( $method, array( $key => $doc ) );
+		if ( ! is_wp_error( $result ) ) {
+			return $result;
+		}
+		$min = self::ef_min_date( $result->get_error_message() );
+		if ( ! $min || $min <= $doc['date'] ) {
+			return $result;
+		}
+		$shift = strtotime( $min ) - strtotime( $doc['date'] );
+		$old   = $doc['date'];
+		$doc['date'] = $min;
+		if ( ! empty( $doc['paymentDueDate'] ) ) {
+			$doc['paymentDueDate'] = gmdate( 'Y-m-d', strtotime( $doc['paymentDueDate'] ) + $shift );
+		}
+		$retry = ZG_B2B_EF_Client::call( $method, array( $key => $doc ) );
+		if ( ! is_wp_error( $retry ) ) {
+			$order->add_order_note( 'S&V STOCK: Eurofaktura nedovolila datum ' . $old . ' (v číselné řadě už je doklad s pozdějším datem) – doklad vystaven s datem ' . $min . '.' );
+		}
+		return $retry;
+	}
+
+	/** Nejbližší povolené datum z chyby Eurofaktury („Documents from date: 12/01/2026“) → Y-m-d. */
+	private static function ef_min_date( $msg ) {
+		if ( preg_match( '#from date:\s*(\d{1,2})/(\d{1,2})/(\d{4})#i', $msg, $m ) ) {
+			return sprintf( '%04d-%02d-%02d', $m[3], $m[1], $m[2] );
+		}
+		if ( preg_match( '#from date:\s*(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})#i', $msg, $m ) ) {
+			return sprintf( '%04d-%02d-%02d', $m[3], $m[2], $m[1] );
+		}
+		if ( preg_match( '#from date:\s*(\d{4}-\d{2}-\d{2})#i', $msg, $m ) ) {
+			return $m[1];
+		}
+		return '';
+	}
+
+	/**
+	 * Objednávka přijatá v Eurofaktuře (SalesOrder) pro objednávku lihovin – aby byla
+	 * v Eurofaktuře vidět hned po rozdělení. Odběratel S&V, nefakturuje se zákazníkovi.
+	 *
+	 * @return string|WP_Error  Číslo objednávky v Eurofaktuře.
+	 */
+	public static function create_ef_order( WC_Order $order ) {
+		$ex = $order->get_meta( '_zg_sv_ef_order' );
+		if ( is_array( $ex ) && ! empty( $ex['number'] ) ) {
+			return $ex['number'];
+		}
+		if ( ! class_exists( 'ZG_B2B_EF_Client' ) || ! ZG_B2B_EF_Client::configured() ) {
+			return new WP_Error( 'zg_sv', 'Eurofaktura API není nastavené.' );
+		}
+		$doc = self::ef_doc( $order );
+		unset( $doc['status'] );
+		$doc    = apply_filters( 'zg_b2b_sv_ef_order', $doc, $order );
+		$result = self::ef_create( 'SalesOrderCreate', 'SalesOrder', $doc, $order );
+		if ( is_wp_error( $result ) ) {
+			$order->add_order_note( 'S&V STOCK: objednávku v Eurofaktuře se nepodařilo založit – ' . $result->get_error_message() );
+			return $result;
+		}
+		$number = (string) ZG_B2B_EF_Client::find( $result, array( 'number', 'documentNumber' ) );
+		$date   = (string) ZG_B2B_EF_Client::find( $result, array( 'date', 'documentDate' ) );
+		$id     = (string) ZG_B2B_EF_Client::find( $result, array( 'documentID', 'documentId' ) );
+		$order->update_meta_data( '_zg_sv_ef_order', array( 'number' => $number, 'date' => substr( $date, 0, 10 ), 'id' => $id ) );
+		$order->save();
+		$order->add_order_note( 'S&V STOCK: v Eurofaktuře založena objednávka přijatá č. ' . $number . ' (odběratel S&V STOCK).' );
+		return $number;
+	}
+
+	public static function create_ef_invoice( WC_Order $order ) {
+		if ( $order->get_meta( '_zg_sv_ef_invoice' ) ) {
+			return new WP_Error( 'zg_sv', 'Faktura pro S&V už existuje.' );
+		}
+		$doc    = self::ef_doc( $order );
 		$doc    = apply_filters( 'zg_b2b_sv_ef_invoice', $doc, $order );
-		$result = ZG_B2B_EF_Client::call( 'SalesInvoiceCreate', array( 'SalesInvoice' => $doc ) );
+		$result = self::ef_create( 'SalesInvoiceCreate', 'SalesInvoice', $doc, $order );
 		if ( is_wp_error( $result ) ) {
 			$order->add_order_note( 'S&V STOCK: fakturu pro S&V se nepodařilo vytvořit – ' . $result->get_error_message() );
 			return $result;
@@ -1240,6 +1344,12 @@ class ZG_B2B_SV_Stock {
 		echo '<p><strong>Platba:</strong> ' . esc_html( $order->get_payment_method_title() ? $order->get_payment_method_title() : '—' )
 			. ( self::cod_amount( $order ) ? '<br><strong>Dobírka (jen lihoviny): ' . wp_kses_post( $order->get_formatted_order_total() ) . '</strong>' : '' ) . '</p>';
 
+		// Objednávka přijatá v Eurofaktuře.
+		$efo = $order->get_meta( '_zg_sv_ef_order' );
+		echo '<hr><p><strong>Objednávka v Eurofaktuře</strong><br>';
+		echo is_array( $efo ) && ! empty( $efo['number'] ) ? 'č. ' . esc_html( $efo['number'] ) . ' (' . esc_html( $efo['date'] ) . '), odběratel S&amp;V' : self::link( $order, 'eforder', 'Založit v Eurofaktuře' );
+		echo '</p>';
+
 		// Faktura Bombora → S&V.
 		$ef = $order->get_meta( '_zg_sv_ef_invoice' );
 		echo '<hr><p><strong>1. Faktura Bombora → S&amp;V</strong><br>';
@@ -1324,7 +1434,13 @@ class ZG_B2B_SV_Stock {
 			if ( ! self::recalc_pair( $order ) ) {
 				$order->add_order_note( 'S&V STOCK: přepočet částek – beze změny, částky už sedí.' );
 			}
+		} elseif ( 'eforder' === $do ) {
+			self::recalc( $order );
+			$order->save();
+			self::create_ef_order( $order );
 		} elseif ( 'efinv' === $do ) {
+			self::recalc( $order ); // DPH položek musí sedět i na faktuře
+			$order->save();
 			self::create_ef_invoice( $order );
 		} elseif ( 'messenger' === $do ) {
 			self::messenger_order( $order );
