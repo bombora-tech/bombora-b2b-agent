@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.25.7] - 2026-11-30
+
+### Opraveno
+- S&V STOCK: objednávka lihovin dostane při rozdělení **vlastní číslo z modulu Číslování objednávek** (Bombora Manager). Dříve převzala číslo původní objednávky (obě měly např. GG2690001). Dříve rozdělené objednávky se jednorázově přečíslují (poznámka v objednávce).
+
+### Změněno
+- Objednávky přijaté v Eurofaktuře (lihoviny i původní objednávka) se zakládají **se stejným číslem jako ve WooCommerce** (SalesOrderImport). Nepřijme-li Eurofaktura číslo, založí se s číslem z její řady a do poznámky se zapíše důvod.
+- Číslo objednávky u objednávky lihovin v Eurofaktuře: „VO-<původní objednávka>-SV“.
+
+### Přidáno
+- Tlačítko „Přečíslovat na …“ v boxu S&V STOCK, má-li objednávka v Eurofaktuře jiné číslo než v e-shopu: založí novou se stejným číslem a starou smaže (s potvrzením).
+
 ## [1.25.6] - 2026-11-30
 
 ### Přidáno
