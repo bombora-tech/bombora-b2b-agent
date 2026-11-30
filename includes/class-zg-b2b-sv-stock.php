@@ -1429,6 +1429,11 @@ class ZG_B2B_SV_Stock {
 				$out[] = $rest / $n;
 			}
 		}
+		// Pevná hmotnost na balík (výchozí 10 kg) bez ohledu na skutečnou váhu.
+		$fixed = (int) zg_b2b_opt( 'sv_msg_parcel_fixed' );
+		if ( $fixed > 0 ) {
+			return array_fill( 0, count( $out ), $fixed );
+		}
 		return array_map(
 			function ( $kg ) {
 				return max( 1, (int) ceil( $kg ) );
@@ -1476,7 +1481,7 @@ class ZG_B2B_SV_Stock {
 			'dobirka'               => self::cod_amount( $order ) > 0 ? 1 : 0, // Messenger: přepínač 0/1
 			'dobirka_castka'        => self::cod_amount( $order ), // jen částka za lihoviny
 			'typ_prepravy'          => (int) zg_b2b_opt( 'sv_msg_type' ),
-			'hmotnost'              => (int) ceil( $kg ),
+			'hmotnost'              => (int) array_sum( $parcels ),
 			'baliky'                => $baliky,
 			'pocet_kusu'            => $count,
 			'kontrola_veku'         => 'yes' === zg_b2b_opt( 'sv_msg_age' ) ? 1 : 0,
@@ -1512,7 +1517,7 @@ class ZG_B2B_SV_Stock {
 		);
 		$order->update_meta_data( '_zg_sv_msg', $data );
 		$order->save();
-		$order->add_order_note( 'Messenger: objednáno, č. ' . $data['id'] . ( $data['tracking'] ? ', zásilka ' . $data['tracking'] : '' ) . ', ' . $count . ' bal., ' . ceil( $kg ) . ' kg.' );
+		$order->add_order_note( 'Messenger: objednáno, č. ' . $data['id'] . ( $data['tracking'] ? ', zásilka ' . $data['tracking'] : '' ) . ', ' . $count . ' bal., ' . array_sum( $parcels ) . ' kg.' );
 		if ( $data['url'] ) {
 			$order->add_order_note( sprintf( __( 'Vaše zásilka (lihoviny) byla předána přepravci Messenger. Sledování: %s', 'zg-b2b' ), $data['url'] ), true );
 		}
@@ -1717,7 +1722,7 @@ class ZG_B2B_SV_Stock {
 			echo 'č. ' . esc_html( $msg['id'] ) . ( $msg['tracking'] ? ' / ' . esc_html( $msg['tracking'] ) : '' ) . ( $msg['url'] ? ' – <a href="' . esc_url( $msg['url'] ) . '" target="_blank">sledovat</a>' : '' ) . '</p><p>';
 			echo str_replace( '<a ', '<a target="_blank" ', self::link( $order, 'labels', 'Štítky PDF', true ) ) . ' ' . self::link( $order, 'mailsv', 'Poslat S&V znovu' );
 		} else {
-			echo self::link( $order, 'messenger', 'Objednat Messenger' ) . '<br><span class="description">' . esc_html( ceil( self::order_weight( $order ) ) . ' kg · ' . count( self::parcels( $order ) ) . ' bal. = štítků' ) . ( 'yes' === zg_b2b_opt( 'sv_msg_test' ) ? ' – TESTOVACÍ prostředí' : '' ) . '</span>';
+			echo self::link( $order, 'messenger', 'Objednat Messenger' ) . '<br><span class="description">' . esc_html( count( self::parcels( $order ) ) . ' bal. = štítků · ' . array_sum( self::parcels( $order ) ) . ' kg' ) . ( 'yes' === zg_b2b_opt( 'sv_msg_test' ) ? ' – TESTOVACÍ prostředí' : '' ) . '</span>';
 		}
 		echo '</p>';
 
@@ -1865,6 +1870,7 @@ class ZG_B2B_SV_Stock {
 			'sv_msg_test'      => 'yes',
 			'sv_msg_age'       => 'yes',
 			'sv_msg_parcel_kg' => '8',
+			'sv_msg_parcel_fixed' => '10',
 			'sv_msg_by_carton' => 'yes',
 			'sv_msg_format'    => '',
 		);
@@ -1885,7 +1891,7 @@ class ZG_B2B_SV_Stock {
 		$out['sv_email']      = isset( $in['sv_email'] ) && is_email( $in['sv_email'] ) ? sanitize_email( $in['sv_email'] ) : '';
 		$out['sv_due_days']   = isset( $in['sv_due_days'] ) && (int) $in['sv_due_days'] > 0 ? (string) min( 365, (int) $in['sv_due_days'] ) : '14';
 		$out['sv_invoice_to'] = isset( $in['sv_invoice_to'] ) && is_email( $in['sv_invoice_to'] ) ? sanitize_email( $in['sv_invoice_to'] ) : '';
-		foreach ( array( 'sv_name', 'sv_ico', 'sv_dic', 'sv_street', 'sv_house', 'sv_city', 'sv_zip', 'sv_contact', 'sv_phone', 'sv_ef_wh_value', 'sv_msg_customer', 'sv_msg_import', 'sv_msg_type', 'sv_msg_parcel_kg', 'sv_msg_format' ) as $k ) {
+		foreach ( array( 'sv_name', 'sv_ico', 'sv_dic', 'sv_street', 'sv_house', 'sv_city', 'sv_zip', 'sv_contact', 'sv_phone', 'sv_ef_wh_value', 'sv_msg_customer', 'sv_msg_import', 'sv_msg_type', 'sv_msg_parcel_kg', 'sv_msg_parcel_fixed', 'sv_msg_format' ) as $k ) {
 			$out[ $k ] = isset( $in[ $k ] ) ? sanitize_text_field( $in[ $k ] ) : $d[ $k ];
 		}
 		$out['sv_ef_wh_field']  = isset( $in['sv_ef_wh_field'] ) ? preg_replace( '/[^A-Za-z:]/', '', $in['sv_ef_wh_field'] ) : '';
@@ -1954,6 +1960,7 @@ class ZG_B2B_SV_Stock {
 			$f( 'sv_msg_password', 'Messenger – heslo', '', 'password', '240px' );
 			$f( 'sv_msg_import', 'Messenger – importKey', 'Přidělí Messenger po zapnutí importéru.', 'text', '240px' );
 			$f( 'sv_msg_type', 'Messenger – typ přepravy', 'Číslo dohodnuté s Messengerem (<code>typ_prepravy</code>).', 'text', '120px' );
+			$f( 'sv_msg_parcel_fixed', 'Hmotnost 1 balíku (kg)', 'Posílá se Messengeru za každý balík bez ohledu na skutečnou váhu (1 karton = 1 balík). Prázdné = skutečná hmotnost z produktů.', 'text', '80px' );
 			$f( 'sv_msg_parcel_kg', 'Max. kg na balík', 'Jen pro produkty bez velikosti kartonu (nebo když je počítání podle kartonů vypnuté): balíky = hmotnost / tato hodnota.', 'text', '80px' );
 			$f( 'sv_msg_format', 'Formát štítků', '2 = A4, 3 = termo 105×66, 4 = termo 100×150; prázdné = výchozí z Messengeru.', 'text', '80px' );
 			?>

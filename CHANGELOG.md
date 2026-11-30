@@ -7,7 +7,7 @@
 - Detail objednávky: u tlačítka „Objednat Messenger“ se ukazuje počet balíků (štítků).
 
 ### Změněno
-- Messenger `baliky`: každý balík se posílá se svou skutečnou hmotností (dříve rovnoměrně rozpočítaná hmotnost).
+- Messenger: hmotnost se posílá pevně za balík – nové nastavení „Hmotnost 1 balíku (kg)“, výchozí 10 kg (1 karton = 1 balík = 10 kg); `hmotnost` zásilky = počet balíků × tato hodnota. Prázdné = skutečná hmotnost z produktů.
 
 ## [1.26.3] - 2026-11-30
 
