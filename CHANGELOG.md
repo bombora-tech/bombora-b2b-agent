@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.27.0] - 2026-12-01
+
+### Přidáno
+- Messenger: počet balíků (= štítků) podle kartonů – každý celý karton položky je 1 balík, neúplný karton další balík. Velikost kartonu = krok množství produktu z Min Max Quantities (`_wcmmq_step`, u varianty i z rodiče; filtr `zg_b2b_sv_carton_size`). Produkty bez velikosti kartonu se dál počítají podle hmotnosti / „Max. kg na balík“. Přepínač v nastavení S&V STOCK (výchozí zapnuto).
+- Detail objednávky: u tlačítka „Objednat Messenger“ se ukazuje počet balíků (štítků).
+
+### Změněno
+- Messenger: hmotnost se posílá pevně za balík – nové nastavení „Hmotnost 1 balíku (kg)“, výchozí 10 kg (1 karton = 1 balík = 10 kg); `hmotnost` zásilky = počet balíků × tato hodnota. Prázdné = skutečná hmotnost z produktů.
+
 ## [1.26.3] - 2026-11-30
 
 ### Přidáno
