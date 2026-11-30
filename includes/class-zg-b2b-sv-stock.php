@@ -807,17 +807,19 @@ class ZG_B2B_SV_Stock {
 			$ico = $ico ? $ico : get_user_meta( $cid, zg_b2b_opt( 'ico_meta' ), true );
 			$dic = $dic ? $dic : get_user_meta( $cid, zg_b2b_opt( 'dic_meta' ), true );
 		}
-		$billing = array_filter(
-			array(
-				$src->get_billing_company(),
-				$ico ? 'IČO ' . $ico : '',
-				$dic ? 'DIČ ' . $dic : '',
-				trim( $src->get_billing_address_1() . ' ' . $src->get_billing_address_2() ),
-				trim( $src->get_billing_postcode() . ' ' . $src->get_billing_city() ),
-			)
-		);
-		$lines   = array();
-		$lines[] = 'Konečný zákazník: ' . implode( ', ', $billing );
+		$ids   = trim( ( $ico ? 'IČO ' . $ico : '' ) . ( $ico && $dic ? ', ' : '' ) . ( $dic ? 'DIČ ' . $dic : '' ) );
+		$seat  = implode( ', ', array_filter( array( trim( $src->get_billing_address_1() . ' ' . $src->get_billing_address_2() ), trim( $src->get_billing_postcode() . ' ' . $src->get_billing_city() ) ) ) );
+		$lines = array( 'Konečný zákazník:', '' );
+		$name  = $src->get_billing_company() ? $src->get_billing_company() : trim( $src->get_billing_first_name() . ' ' . $src->get_billing_last_name() );
+		if ( $name ) {
+			$lines[] = $name;
+		}
+		if ( $ids ) {
+			$lines[] = $ids;
+		}
+		if ( $seat ) {
+			$lines[] = 'Sídlo: ' . $seat;
+		}
 		if ( $order->has_shipping_address() ) {
 			$lines[] = 'Doručení (provozovna): ' . implode(
 				', ',
@@ -831,11 +833,21 @@ class ZG_B2B_SV_Stock {
 				)
 			);
 		}
-		$lines[] = 'Kontakt: ' . implode( ', ', array_filter( array( trim( $src->get_billing_first_name() . ' ' . $src->get_billing_last_name() ), $order->get_shipping_phone() ? $order->get_shipping_phone() : $src->get_billing_phone(), $src->get_billing_email() ) ) );
-		$lines[] = 'Objednávka e-shopu: #' . $order->get_order_number() . ( $parent ? ' (oddělena z #' . $parent->get_order_number() . ')' : '' ) . ', platba: ' . $order->get_payment_method_title();
+		$contact = array_filter( array( trim( $src->get_billing_first_name() . ' ' . $src->get_billing_last_name() ), $order->get_shipping_phone() ? $order->get_shipping_phone() : $src->get_billing_phone(), $src->get_billing_email() ) );
+		if ( $contact ) {
+			$lines[] = '';
+			$lines[] = 'Kontakt:';
+			foreach ( $contact as $c ) {
+				$lines[] = $c;
+			}
+		}
 		if ( $order->get_customer_note() ) {
+			$lines[] = '';
 			$lines[] = 'Poznámka zákazníka: ' . $order->get_customer_note();
 		}
+		$lines[] = '';
+		$lines[] = '---';
+		$lines[] = 'Objednávka e-shopu: #' . $order->get_order_number() . ( $parent ? ' (oddělena z #' . $parent->get_order_number() . ')' : '' ) . ', platba: ' . $order->get_payment_method_title();
 		return implode( "\n", $lines );
 	}
 

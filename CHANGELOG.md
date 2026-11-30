@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.25.9] - 2026-11-30
+
+### Změněno
+- S&V STOCK: přehlednější poznámka v dokladech Eurofaktury pro S&V – bloky „Konečný zákazník“ (firma, IČO/DIČ, sídlo, doručení), „Kontakt“ (každý údaj na samostatném řádku) a pod čarou číslo objednávky e-shopu a platba.
+
 ## [1.25.8] - 2026-11-30
 
 ### Opraveno
