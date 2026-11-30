@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.26.2] - 2026-11-30
+
+### Opraveno
+- Doprava zdarma: po běžném uložení se už nezobrazuje mylné upozornění „formulář byl otevřený ze staršího stavu“ (WordPress volá sanitize 2×).
+
 ## [1.26.1] - 2026-11-30
 
 ### Opraveno

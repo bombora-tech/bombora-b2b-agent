@@ -402,7 +402,18 @@ class ZG_B2B_Free_Shipping {
 		return implode( "\n", $l );
 	}
 
+	/** Výsledek prvního volání v tomto požadavku (WordPress může sanitize zavolat 2×). */
+	private static $sanitized = null;
+
 	public static function sanitize( $in, $old ) {
+		if ( null !== self::$sanitized ) {
+			return self::$sanitized;
+		}
+		self::$sanitized = self::do_sanitize( $in, $old );
+		return self::$sanitized;
+	}
+
+	private static function do_sanitize( $in, $old ) {
 		$out     = array();
 		$old_rev = isset( $old['fs_rev'] ) ? (string) $old['fs_rev'] : '0';
 		// Uložení bez této záložky, nebo ze starého (dříve otevřeného) formuláře → hodnoty neměnit.
