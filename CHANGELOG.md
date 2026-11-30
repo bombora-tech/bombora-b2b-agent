@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.26.0] - 2026-11-30
+
+### Přidáno
+- Doprava zdarma: nová volba ceny dopravy **„Pevná cena podle hmotnosti“** (pásma „do X kg / nad X kg“, cena v Kč i €). Cena v € je přesně zadaná částka – bez přepočtu kurzem WCML (dříve např. 750 Kč → 30,38 € místo 30 €). Pásmo „nad 100 kg“ platí od 100,01 kg (stejně jako „do 100 kg“ ve WPify).
+
 ## [1.25.9] - 2026-11-30
 
 ### Změněno

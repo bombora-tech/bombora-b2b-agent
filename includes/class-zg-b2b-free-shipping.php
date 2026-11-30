@@ -153,17 +153,37 @@ class ZG_B2B_Free_Shipping {
 		);
 	}
 
-	/** Cena dopravy podle hodnoty objednávky (pásma ze zóny), null = ponechat cenu metody. */
+	/** Hmotnost košíku v kg. */
+	private static function cart_weight() {
+		if ( ! function_exists( 'WC' ) || ! WC()->cart ) {
+			return 0.0;
+		}
+		$w = (float) WC()->cart->get_cart_contents_weight();
+		return 'kg' === get_option( 'woocommerce_weight_unit', 'kg' ) ? $w : (float) wc_get_weight( $w, 'kg' );
+	}
+
+	/**
+	 * Pevná cena dopravy ze zóny (pásma podle hodnoty objednávky nebo hmotnosti), null = ponechat cenu metody.
+	 * Hmotnost: pásmo „nad X kg“ platí pro hmotnost větší než X (do 100 kg = první pásmo, 100,01+ = další).
+	 */
 	private static function tier_cost( $zone_id, $value ) {
 		$zones = self::zones();
 		if ( empty( $zones[ $zone_id ]['tiers'] ) ) {
 			return null;
 		}
-		$cost = null;
-		$best = -1;
+		$weight = isset( $zones[ $zone_id ]['basis'] ) && 'weight' === $zones[ $zone_id ]['basis'];
+		$kg     = $weight ? self::cart_weight() : 0.0;
+		$cost   = null;
+		$best   = -1;
 		foreach ( $zones[ $zone_id ]['tiers'] as $t ) {
-			$from = self::amount( $t['from_czk'], $t['from_eur'] );
-			if ( null !== $from && $value >= $from && $from > $best ) {
+			if ( $weight ) {
+				$from = isset( $t['from_kg'] ) && '' !== $t['from_kg'] ? (float) $t['from_kg'] : null;
+				$hit  = null !== $from && ( 0.0 === $from || $kg > $from );
+			} else {
+				$from = self::amount( $t['from_czk'], $t['from_eur'] );
+				$hit  = null !== $from && $value >= $from;
+			}
+			if ( $hit && $from > $best ) {
 				$best = $from;
 				$cost = self::amount( $t['cost_czk'], $t['cost_eur'] );
 			}
@@ -347,24 +367,29 @@ class ZG_B2B_Free_Shipping {
 	}
 
 	/** Pásma z formuláře (řádky polí). První pásmo vždy od 0. */
-	private static function parse_tier_rows( $rows ) {
+	private static function parse_tier_rows( $rows, $basis = 'value' ) {
 		$tiers = array();
 		$first = true;
+		$key   = 'weight' === $basis ? 'from_kg' : 'from_czk';
 		foreach ( (array) $rows as $r ) {
 			$cost_czk = self::num( isset( $r['cost_czk'] ) ? $r['cost_czk'] : '' );
-			$from_czk = $first ? '0' : self::num( isset( $r['from_czk'] ) ? $r['from_czk'] : '' );
+			$from     = $first ? '0' : self::num( isset( $r[ $key ] ) ? $r[ $key ] : '' );
 			$first    = false;
-			if ( '' === $cost_czk || '' === $from_czk ) {
+			if ( '' === $cost_czk || '' === $from ) {
 				continue;
 			}
-			$tiers[] = array(
-				'from_czk' => $from_czk,
-				'from_eur' => '0' === $from_czk ? '0' : self::num( isset( $r['from_eur'] ) ? $r['from_eur'] : '' ),
+			$t = array(
+				'from_czk' => 'weight' === $basis ? '' : $from,
+				'from_eur' => 'weight' === $basis ? '' : ( '0' === $from ? '0' : self::num( isset( $r['from_eur'] ) ? $r['from_eur'] : '' ) ),
 				'cost_czk' => $cost_czk,
 				'cost_eur' => self::num( isset( $r['cost_eur'] ) ? $r['cost_eur'] : '' ),
 			);
+			if ( 'weight' === $basis ) {
+				$t['from_kg'] = $from;
+			}
+			$tiers[] = $t;
 		}
-		usort( $tiers, function ( $a, $b ) { return (float) $a['from_czk'] <=> (float) $b['from_czk']; } );
+		usort( $tiers, function ( $a, $b ) use ( $key ) { return (float) $a[ $key ] <=> (float) $b[ $key ]; } );
 		return $tiers;
 	}
 
@@ -400,9 +425,10 @@ class ZG_B2B_Free_Shipping {
 				'show'     => empty( $z['show'] ) ? 'no' : 'yes',
 				'tiers'    => array(),
 			);
-			$mode = isset( $z['mode'] ) ? $z['mode'] : 'tiers';
-			if ( 'tiers' === $mode && isset( $z['tiers'] ) ) {
-				$row['tiers'] = is_array( $z['tiers'] ) ? self::parse_tier_rows( $z['tiers'] ) : self::parse_tiers( $z['tiers'] );
+			$mode         = isset( $z['mode'] ) ? $z['mode'] : 'tiers';
+			$row['basis'] = 'weight' === $mode ? 'weight' : 'value';
+			if ( in_array( $mode, array( 'tiers', 'weight' ), true ) && isset( $z['tiers'] ) ) {
+				$row['tiers'] = is_array( $z['tiers'] ) ? self::parse_tier_rows( $z['tiers'], $row['basis'] ) : self::parse_tiers( $z['tiers'] );
 			}
 			if ( '' === $row['czk'] && ! $row['tiers'] && '' === $row['code'] && '' === $row['label_cs'] && '' === $row['label_en'] ) {
 				continue;
@@ -442,10 +468,12 @@ class ZG_B2B_Free_Shipping {
 		<?php
 		foreach ( self::wc_zones() as $id => $wz ) :
 			$z     = isset( $saved[ $id ] ) ? $saved[ $id ] : array();
-			$z     = wp_parse_args( $z, array( 'czk' => '', 'eur' => '', 'code' => '', 'label_cs' => '', 'label_en' => '', 'show' => 'yes', 'tiers' => array() ) );
+			$z     = wp_parse_args( $z, array( 'czk' => '', 'eur' => '', 'code' => '', 'label_cs' => '', 'label_en' => '', 'show' => 'yes', 'tiers' => array(), 'basis' => 'value' ) );
 			$n     = 'zg_b2b_settings[fs_zones][' . (int) $id . ']';
-			$tiers = $z['tiers'] ? $z['tiers'] : array( array( 'from_czk' => '0', 'from_eur' => '0', 'cost_czk' => '', 'cost_eur' => '' ) );
+			$tiers = $z['tiers'] ? $z['tiers'] : array( array( 'from_czk' => '0', 'from_eur' => '0', 'from_kg' => '0', 'cost_czk' => '', 'cost_eur' => '' ) );
 			$fixed = ! empty( $z['tiers'] );
+			$basis = $fixed && 'weight' === $z['basis'] ? 'weight' : 'value';
+			$mode  = $fixed ? ( 'weight' === $basis ? 'weight' : 'tiers' ) : 'method';
 			?>
 			<div class="zg-fs-zone" data-zone="<?php echo (int) $id; ?>">
 				<div class="zg-fs-zone__head">
@@ -473,20 +501,22 @@ class ZG_B2B_Free_Shipping {
 
 				<div class="zg-fs-field">
 					<label>Cena dopravy, dokud objednávka nedosáhne dopravy zdarma</label>
-					<label class="zg-fs-radio"><input type="radio" name="<?php echo esc_attr( $n ); ?>[mode]" value="method" <?php checked( ! $fixed ); ?>> Podle nastavení dopravy ve WooCommerce <small>(např. podle hmotnosti ve Flexible Shipping)</small></label>
-					<label class="zg-fs-radio"><input type="radio" name="<?php echo esc_attr( $n ); ?>[mode]" value="tiers" <?php checked( $fixed ); ?>> Pevná cena podle hodnoty objednávky <small>(v Kč i €)</small></label>
+					<label class="zg-fs-radio"><input type="radio" name="<?php echo esc_attr( $n ); ?>[mode]" value="method" <?php checked( 'method', $mode ); ?>> Podle nastavení dopravy ve WooCommerce <small>(Flexible Shipping / WPify – v € přepočet kurzem)</small></label>
+					<label class="zg-fs-radio"><input type="radio" name="<?php echo esc_attr( $n ); ?>[mode]" value="weight" <?php checked( 'weight', $mode ); ?>> Pevná cena podle hmotnosti <small>(v Kč i €)</small></label>
+					<label class="zg-fs-radio"><input type="radio" name="<?php echo esc_attr( $n ); ?>[mode]" value="tiers" <?php checked( 'tiers', $mode ); ?>> Pevná cena podle hodnoty objednávky <small>(v Kč i €)</small></label>
 
-					<div class="zg-fs-tiers"<?php echo $fixed ? '' : ' hidden'; ?>>
+					<div class="zg-fs-tiers" data-basis="<?php echo esc_attr( $basis ); ?>"<?php echo $fixed ? '' : ' hidden'; ?>>
 						<table>
-							<thead><tr><th>Objednávka od <small>(bez DPH)</small></th><th>Cena dopravy <small>(bez DPH)</small></th><th></th></tr></thead>
+							<thead><tr><th><span class="zg-fs-b-value">Objednávka od <small>(bez DPH)</small></span><span class="zg-fs-b-weight">Hmotnost zboží</span></th><th>Cena dopravy <small>(bez DPH)</small></th><th></th></tr></thead>
 							<tbody>
 							<?php foreach ( array_values( $tiers ) as $i => $t ) : $tn = $n . '[tiers][' . $i . ']'; ?>
 								<tr class="zg-fs-tier">
 									<td>
 										<?php if ( 0 === $i ) : ?>
-											<span class="zg-fs-zero">0 Kč / 0 €</span>
+											<span class="zg-fs-zero"><span class="zg-fs-b-value">0 Kč / 0 €</span><span class="zg-fs-b-weight">od 0 kg</span></span>
 										<?php else : ?>
-											<div class="zg-fs-money"><input type="text" inputmode="decimal" data-k="from_czk" name="<?php echo esc_attr( $tn ); ?>[from_czk]" value="<?php echo esc_attr( $t['from_czk'] ); ?>"><span>Kč</span><input type="text" inputmode="decimal" data-k="from_eur" name="<?php echo esc_attr( $tn ); ?>[from_eur]" value="<?php echo esc_attr( $t['from_eur'] ); ?>"><span>€</span></div>
+											<div class="zg-fs-money zg-fs-b-value"><input type="text" inputmode="decimal" data-k="from_czk" name="<?php echo esc_attr( $tn ); ?>[from_czk]" value="<?php echo esc_attr( isset( $t['from_czk'] ) ? $t['from_czk'] : '' ); ?>"><span>Kč</span><input type="text" inputmode="decimal" data-k="from_eur" name="<?php echo esc_attr( $tn ); ?>[from_eur]" value="<?php echo esc_attr( isset( $t['from_eur'] ) ? $t['from_eur'] : '' ); ?>"><span>€</span></div>
+											<div class="zg-fs-money zg-fs-b-weight"><span>nad</span><input type="text" inputmode="decimal" data-k="from_kg" name="<?php echo esc_attr( $tn ); ?>[from_kg]" value="<?php echo esc_attr( isset( $t['from_kg'] ) ? $t['from_kg'] : '' ); ?>"><span>kg</span></div>
 										<?php endif; ?>
 									</td>
 									<td><div class="zg-fs-money"><input type="text" inputmode="decimal" data-k="cost_czk" name="<?php echo esc_attr( $tn ); ?>[cost_czk]" value="<?php echo esc_attr( $t['cost_czk'] ); ?>"><span>Kč</span><input type="text" inputmode="decimal" data-k="cost_eur" name="<?php echo esc_attr( $tn ); ?>[cost_eur]" value="<?php echo esc_attr( $t['cost_eur'] ); ?>"><span>€</span></div></td>

@@ -96,3 +96,4 @@
 .zg-fs-more { font-size: 13px; }
 .zg-fs-more label { display: inline-block; margin-top: 8px; }
 @media (max-width: 1100px) { .zg-fs-zones { grid-template-columns: 1fr; } .zg-fs-zone__grid { grid-template-columns: 1fr; } }
+.zg-fs-tiers[data-basis="value"] .zg-fs-b-weight, .zg-fs-tiers[data-basis="weight"] .zg-fs-b-value { display: none !important; }
