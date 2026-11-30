@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.26.3] - 2026-11-30
+
+### Přidáno
+- S&V STOCK: panel lihovin se v detailu objednávky zobrazuje vodorovně nahoře nad objednávkou (karty Objednávka, Eurofaktura, Messenger, Faktura S&V, Platba zákazníka) místo boxu v postranním sloupci; u objednávek bez lihovin se nezobrazuje. Tlačítko „Štítky PDF“ je zvýrazněné a otevírá se v nové záložce.
+
+### Opraveno
+- Messenger: `dobirka` se posílá jako přepínač 0/1, částka v novém poli `dobirka_castka` (dříve Messenger zásilku odmítl).
+- Messenger: každá chyba objednání (chybějící údaje, chyba spojení, odmítnutí API) se zapíše do poznámky objednávky; dříve se část chyb nezobrazila vůbec.
+- Messenger: text chyby z API se čte z pole `message` (dříve jen `zprava`, takže se zobrazovalo jen „zásilka nebyla přijata“); chyby dat se vypisují s diakritikou.
+- Messenger: chyba spojení s API se zapisuje do logu `zg-b2b-eurofaktura`.
+
 ## [1.26.2] - 2026-11-30
 
 ### Opraveno

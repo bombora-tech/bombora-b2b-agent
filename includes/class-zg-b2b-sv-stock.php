@@ -43,7 +43,9 @@ class ZG_B2B_SV_Stock {
 		if ( ! self::enabled() ) {
 			return;
 		}
-		add_action( 'add_meta_boxes', array( __CLASS__, 'add_meta_box' ) );
+		// Panel lihovin vodorovně nad objednávkou (HPOS i starší úložiště objednávek).
+		add_action( 'order_edit_form_top', array( __CLASS__, 'render_top' ) );
+		add_action( 'edit_form_top', array( __CLASS__, 'render_top' ) );
 		add_action( 'admin_post_zg_b2b_sv', array( __CLASS__, 'admin_action' ) );
 		add_action( 'admin_post_zg_b2b_sv_upload', array( __CLASS__, 'admin_upload' ) );
 		add_action( 'woocommerce_process_shop_order_meta', array( __CLASS__, 'save_payment' ), 60 );
@@ -1349,6 +1351,7 @@ class ZG_B2B_SV_Stock {
 			)
 		);
 		if ( is_wp_error( $r ) ) {
+			ZG_B2B_EF_Client::log( 'Messenger ' . $path . ' chyba spojení: ' . $r->get_error_message(), 'error' );
 			return $r;
 		}
 		$b = (string) wp_remote_retrieve_body( $r );
@@ -1417,7 +1420,8 @@ class ZG_B2B_SV_Stock {
 			'psc_kam'               => preg_replace( '/\s+/', '', $has_ship ? $order->get_shipping_postcode() : $order->get_billing_postcode() ),
 			'email'                 => $order->get_billing_email(),
 			'poznamka_kam'          => mb_substr( 'Objednávka ' . $order->get_order_number() . ( $order->get_customer_note() ? ' – ' . $order->get_customer_note() : '' ), 0, 250 ),
-			'dobirka'               => self::cod_amount( $order ), // jen částka za lihoviny
+			'dobirka'               => self::cod_amount( $order ) > 0 ? 1 : 0, // Messenger: přepínač 0/1
+			'dobirka_castka'        => self::cod_amount( $order ), // jen částka za lihoviny
 			'typ_prepravy'          => (int) zg_b2b_opt( 'sv_msg_type' ),
 			'hmotnost'              => (int) ceil( $kg ),
 			'baliky'                => $baliky,
@@ -1434,15 +1438,17 @@ class ZG_B2B_SV_Stock {
 		if ( empty( $r['success'] ) || empty( $r['ids'][0] ) ) {
 			$errs = array();
 			foreach ( array( 'authentification', 'importKey', 'pairs' ) as $k ) {
-				if ( isset( $r[ $k ]['zprava'] ) && $r[ $k ]['zprava'] ) {
-					$errs[] = $r[ $k ]['zprava'];
+				foreach ( array( 'message', 'zprava' ) as $f ) {
+					if ( isset( $r[ $k ]['success'] ) && ! $r[ $k ]['success'] && ! empty( $r[ $k ][ $f ] ) ) {
+						$errs[] = $k . ': ' . $r[ $k ][ $f ];
+						break;
+					}
 				}
 			}
 			if ( ! empty( $r['dataErrors'] ) ) {
-				$errs = array_merge( $errs, array_map( 'wp_json_encode', (array) $r['dataErrors'] ) );
+				$errs = array_merge( $errs, array_map( function ( $e ) { return is_scalar( $e ) ? (string) $e : wp_json_encode( $e, JSON_UNESCAPED_UNICODE ); }, (array) $r['dataErrors'] ) );
 			}
 			$msg = $errs ? implode( '; ', $errs ) : 'zásilka nebyla přijata';
-			$order->add_order_note( 'Messenger: objednávka se nepodařila – ' . $msg );
 			return new WP_Error( 'zg_msg', $msg );
 		}
 		$data = array(
@@ -1545,6 +1551,48 @@ class ZG_B2B_SV_Stock {
 			. str_replace( '<a ', '<a onclick="return confirm(\'Založit objednávku v Eurofaktuře s číslem ' . esc_js( $order->get_order_number() ) . ' a smazat č. ' . esc_js( $ef['number'] ) . '?\')" ', self::link( $order, 'efrenum', 'Přečíslovat na ' . $order->get_order_number() ) );
 	}
 
+	/**
+	 * Panel lihovin vodorovně nad objednávkou: objednávka, Eurofaktura, Messenger (štítky),
+	 * faktura S&V a platba zákazníka v jednom řádku karet.
+	 */
+	public static function render_top( $post_or_order ) {
+		if ( $post_or_order instanceof WP_Post && 'shop_order' !== $post_or_order->post_type ) {
+			return;
+		}
+		$order = $post_or_order instanceof WC_Order ? $post_or_order : ( $post_or_order instanceof WP_Post ? wc_get_order( $post_or_order->ID ) : null );
+		if ( ! $order || ! current_user_can( 'edit_shop_orders' ) ) {
+			return;
+		}
+		if ( ! self::is_sv_order( $order ) && ! $order->get_meta( '_zg_sv_child' ) && ! self::sv_items( $order ) ) {
+			return;
+		}
+		ob_start();
+		self::render_meta_box( $order );
+		$parts = preg_split( '/<hr\s*\/?>/i', (string) ob_get_clean() );
+		$title = self::is_sv_order( $order ) ? 'Lihoviny – S&amp;V STOCK' : 'Lihoviny S&amp;V STOCK v této objednávce';
+		// phpcs:disable WordPress.Security.EscapeOutput
+		echo '<div class="zg-sv-top"><h2>' . $title . '</h2><div class="zg-sv-grid">';
+		foreach ( $parts as $i => $p ) {
+			if ( '' === trim( wp_strip_all_tags( $p, true ) ) && false === stripos( $p, '<input' ) && false === stripos( $p, '<select' ) ) {
+				continue;
+			}
+			echo '<div class="zg-sv-card' . ( 0 === $i ? ' zg-sv-card--main' : '' ) . '">' . ( 0 === $i ? '<p><strong>Objednávka</strong></p>' : '' ) . $p . '</div>';
+		}
+		echo '</div></div>';
+		echo '<style>
+.zg-sv-top{background:#fff;border:1px solid #c3c4c7;border-left:4px solid #8c1d40;margin:12px 0 0;padding:10px 14px 14px}
+.zg-sv-top h2{margin:0 0 10px;padding:0;font-size:14px;font-weight:600}
+.zg-sv-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;align-items:start}
+.zg-sv-card{background:#f6f7f7;border:1px solid #dcdcde;border-radius:4px;padding:10px 12px;min-width:0}
+.zg-sv-card p{margin:0 0 8px}
+.zg-sv-card p:last-child{margin-bottom:0}
+.zg-sv-card .button{margin:0 4px 4px 0}
+.zg-sv-card input[type=text],.zg-sv-card input[type=date],.zg-sv-card select{max-width:100%}
+.zg-sv-card .description{font-size:12px}
+</style>';
+		// phpcs:enable
+	}
+
 	public static function render_meta_box( $post_or_order ) {
 		$order = $post_or_order instanceof WC_Order ? $post_or_order : wc_get_order( $post_or_order->ID );
 		if ( ! $order ) {
@@ -1614,7 +1662,7 @@ class ZG_B2B_SV_Stock {
 		echo '<hr><p><strong>2. Messenger</strong><br>';
 		if ( $msg ) {
 			echo 'č. ' . esc_html( $msg['id'] ) . ( $msg['tracking'] ? ' / ' . esc_html( $msg['tracking'] ) : '' ) . ( $msg['url'] ? ' – <a href="' . esc_url( $msg['url'] ) . '" target="_blank">sledovat</a>' : '' ) . '</p><p>';
-			echo self::link( $order, 'labels', 'Štítky PDF' ) . ' ' . self::link( $order, 'mailsv', 'Poslat S&V znovu' );
+			echo str_replace( '<a ', '<a target="_blank" ', self::link( $order, 'labels', 'Štítky PDF', true ) ) . ' ' . self::link( $order, 'mailsv', 'Poslat S&V znovu' );
 		} else {
 			echo self::link( $order, 'messenger', 'Objednat Messenger' ) . '<br><span class="description">' . esc_html( ceil( self::order_weight( $order ) ) ) . ' kg' . ( 'yes' === zg_b2b_opt( 'sv_msg_test' ) ? ' – TESTOVACÍ prostředí' : '' ) . '</span>';
 		}
@@ -1700,7 +1748,10 @@ class ZG_B2B_SV_Stock {
 			$order->save();
 			self::create_ef_invoice( $order );
 		} elseif ( 'messenger' === $do ) {
-			self::messenger_order( $order );
+			$res = self::messenger_order( $order );
+			if ( is_wp_error( $res ) ) {
+				$order->add_order_note( 'Messenger: objednávka se nepodařila – ' . $res->get_error_message() );
+			}
 		} elseif ( 'mailsv' === $do ) {
 			self::mail_sv( $order );
 		} elseif ( 'labels' === $do ) {
