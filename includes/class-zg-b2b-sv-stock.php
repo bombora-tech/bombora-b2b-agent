@@ -1448,7 +1448,22 @@ class ZG_B2B_SV_Stock {
 		);
 	}
 
-	public static function messenger_order( WC_Order $order ) {
+	/**
+	 * Ruční balíky z tlačítka „Objednat Messenger“ (?parcels=10,10,12.5) → pole kg, nebo null.
+	 * Max. 99 balíků, 0,1–1000 kg na balík.
+	 */
+	public static function parse_parcels( $raw ) {
+		$out = array();
+		foreach ( explode( ',', str_replace( ';', ',', (string) $raw ) ) as $w ) {
+			$w = round( (float) str_replace( ' ', '', $w ), 1 );
+			if ( $w > 0 ) {
+				$out[] = min( 1000, max( 0.1, $w ) );
+			}
+		}
+		return $out ? array_slice( $out, 0, 99 ) : null;
+	}
+
+	public static function messenger_order( WC_Order $order, $override = null ) {
 		if ( $order->get_meta( '_zg_sv_msg' ) ) {
 			return new WP_Error( 'zg_msg', 'Messenger už je objednaný.' );
 		}
@@ -1459,7 +1474,7 @@ class ZG_B2B_SV_Stock {
 		$addr1    = $has_ship ? $order->get_shipping_address_1() : $order->get_billing_address_1();
 		list( $street, $no ) = self::split_street( $addr1 );
 		$kg       = self::order_weight( $order );
-		$parcels  = self::parcels( $order ); // 1 balík = 1 štítek
+		$parcels  = $override ? array_values( $override ) : self::parcels( $order ); // 1 balík = 1 štítek
 		$count    = count( $parcels );
 		$baliky   = implode( '', array_map( function ( $w ) { return $w . ',,,;'; }, $parcels ) );
 		$phone    = $has_ship && $order->get_shipping_phone() ? $order->get_shipping_phone() : $order->get_billing_phone();
@@ -1487,7 +1502,7 @@ class ZG_B2B_SV_Stock {
 			'dobirka'               => self::cod_amount( $order ) > 0 ? 1 : 0, // Messenger: přepínač 0/1
 			'dobirka_castka'        => self::cod_amount( $order ), // jen částka za lihoviny
 			'typ_prepravy'          => (int) zg_b2b_opt( 'sv_msg_type' ),
-			'hmotnost'              => (int) array_sum( $parcels ),
+			'hmotnost'              => round( array_sum( $parcels ), 1 ),
 			'baliky'                => $baliky,
 			'pocet_kusu'            => $count,
 			'kontrola_veku'         => 'yes' === zg_b2b_opt( 'sv_msg_age' ) ? 1 : 0,
@@ -1520,14 +1535,32 @@ class ZG_B2B_SV_Stock {
 			'tracking' => isset( $r['trackingCodes'][0] ) ? (string) $r['trackingCodes'][0] : '',
 			'url'      => isset( $r['trackingURL'] ) ? (string) $r['trackingURL'] : '',
 			'date'     => current_time( 'mysql' ),
+			'parcels'  => $parcels,
 		);
 		$order->update_meta_data( '_zg_sv_msg', $data );
 		$order->save();
-		$order->add_order_note( 'Messenger: objednáno, č. ' . $data['id'] . ( $data['tracking'] ? ', zásilka ' . $data['tracking'] : '' ) . ', ' . $count . ' bal., ' . array_sum( $parcels ) . ' kg.' );
+		$order->add_order_note( 'Messenger: objednáno, č. ' . $data['id'] . ( $data['tracking'] ? ', zásilka ' . $data['tracking'] : '' ) . ', ' . $count . ' bal., ' . round( array_sum( $parcels ), 1 ) . ' kg (' . implode( ' + ', $parcels ) . ')' . ( $override ? ', ručně upraveno' : '' ) . '.' );
 		if ( $data['url'] ) {
 			$order->add_order_note( sprintf( __( 'Vaše zásilka (lihoviny) byla předána přepravci Messenger. Sledování: %s', 'zg-b2b' ), $data['url'] ), true );
 		}
 		return $data; // e-mail skladu se odesílá tlačítkem „Odeslat skladu“ (faktura + štítky)
+	}
+
+	/**
+	 * Zadat přepravu znovu: aktuální zásilku přesune do historie (`_zg_sv_msg_old`), aby šel
+	 * Messenger objednat znovu. Zásilku u Messengeru to neruší – zrušte ji v jejich rozhraní.
+	 */
+	public static function messenger_reset( WC_Order $order ) {
+		$msg = $order->get_meta( '_zg_sv_msg' );
+		if ( ! $msg ) {
+			return;
+		}
+		$old   = (array) $order->get_meta( '_zg_sv_msg_old' );
+		$old[] = array_merge( (array) $msg, array( 'reset' => current_time( 'mysql' ) ) );
+		$order->update_meta_data( '_zg_sv_msg_old', array_values( array_filter( $old ) ) );
+		$order->delete_meta_data( '_zg_sv_msg' );
+		$order->save();
+		$order->add_order_note( 'Messenger: zásilka č. ' . $msg['id'] . ( ! empty( $msg['tracking'] ) ? ' / ' . $msg['tracking'] : '' ) . ' zrušena v e-shopu – lze objednat znovu. U Messengeru ji zrušte ručně (pokud už není).' );
 	}
 
 	/** Štítky PDF (může trvat pár minut po importu). */
@@ -1686,7 +1719,7 @@ class ZG_B2B_SV_Stock {
 		$addr = $order->has_shipping_address() ? $order->get_formatted_shipping_address() : $order->get_formatted_billing_address();
 		$html = '<p>Prosíme o vyskladnění a předání kurýrovi Messenger.</p>'
 			. '<p><strong>Objednávka:</strong> ' . esc_html( $order->get_order_number() )
-			. '<br><strong>Messenger:</strong> ' . esc_html( $msg['id'] ) . ( ! empty( $msg['tracking'] ) ? ' / ' . esc_html( $msg['tracking'] ) : '' ) . ' – ' . count( self::parcels( $order ) ) . ' bal.'
+			. '<br><strong>Messenger:</strong> ' . esc_html( $msg['id'] ) . ( ! empty( $msg['tracking'] ) ? ' / ' . esc_html( $msg['tracking'] ) : '' ) . ' – ' . ( ! empty( $msg['parcels'] ) ? count( $msg['parcels'] ) : count( self::parcels( $order ) ) ) . ' bal.'
 			. '<br><strong>Faktura Bombora → S&amp;V:</strong> ' . esc_html( $inv['number'] ) . '</p>'
 			. '<table cellpadding="6" style="border-collapse:collapse;width:100%" border="1"><tr><th>Kód</th><th>Produkt</th><th>Ks</th></tr>' . $rows . '</table>'
 			. '<p><strong>Platba:</strong> ' . esc_html( $order->get_payment_method_title() ) . ( self::cod_amount( $order ) ? ' – <strong>dobírka ' . wp_kses_post( wc_price( self::cod_amount( $order ), array( 'currency' => $order->get_currency() ) ) ) . '</strong> (vybírá kurýr; fakturujte se způsobem úhrady dobírka)' : '' ) . '</p>'
@@ -1863,10 +1896,53 @@ class ZG_B2B_SV_Stock {
 		$msg = $order->get_meta( '_zg_sv_msg' );
 		echo '<hr><p><strong>2. Messenger</strong><br>';
 		if ( $msg ) {
-			echo 'č. ' . esc_html( $msg['id'] ) . ( $msg['tracking'] ? ' / ' . esc_html( $msg['tracking'] ) : '' ) . ( $msg['url'] ? ' – <a href="' . esc_url( $msg['url'] ) . '" target="_blank">sledovat</a>' : '' ) . '</p><p>';
-			echo str_replace( '<a ', '<a target="_blank" ', self::link( $order, 'labels', 'Štítky PDF', true ) );
+			echo 'č. ' . esc_html( $msg['id'] ) . ( $msg['tracking'] ? ' / ' . esc_html( $msg['tracking'] ) : '' ) . ( $msg['url'] ? ' – <a href="' . esc_url( $msg['url'] ) . '" target="_blank">sledovat</a>' : '' );
+			if ( ! empty( $msg['parcels'] ) ) {
+				echo '<br><span class="description">' . esc_html( count( $msg['parcels'] ) . ' bal.: ' . implode( ' + ', $msg['parcels'] ) . ' kg' ) . '</span>';
+			}
+			echo '</p><p>';
+			echo str_replace( '<a ', '<a target="_blank" ', self::link( $order, 'labels', 'Štítky PDF', true ) ) . ' ';
+			echo str_replace( '<a ', '<a onclick="return confirm(\'Zadat přepravu znovu? Zásilka ' . esc_js( $msg['id'] ) . ' se v e-shopu zruší (u Messengeru ji zrušte ručně, pokud už není) a půjde objednat novou.\')" ', self::link( $order, 'msgreset', 'Zadat přepravu znovu' ) );
 		} else {
-			echo self::link( $order, 'messenger', 'Objednat Messenger' ) . '<br><span class="description">' . esc_html( count( self::parcels( $order ) ) . ' bal. = štítků · ' . array_sum( self::parcels( $order ) ) . ' kg' ) . ( 'yes' === zg_b2b_opt( 'sv_msg_test' ) ? ' – TESTOVACÍ prostředí' : '' ) . '</span>';
+			$auto = self::parcels( $order );
+			$uid  = 'zg-msg-' . $order->get_id();
+			echo '</p><div id="' . esc_attr( $uid ) . '" class="zg-msg-parcels">';
+			echo '<p><label>Počet balíků (štítků) <input type="number" class="zg-msg-n" min="1" max="99" step="1" value="' . count( $auto ) . '" style="width:64px"></label></p>';
+			echo '<p class="zg-msg-w">';
+			foreach ( $auto as $i => $w ) {
+				echo '<label style="display:inline-block;margin:0 6px 4px 0">' . ( $i + 1 ) . '. <input type="number" min="0.1" max="1000" step="0.1" value="' . esc_attr( $w ) . '" style="width:64px"> kg</label>';
+			}
+			echo '</p><p class="description">Předvyplněno: 1 karton = 1 balík, ' . esc_html( zg_b2b_opt( 'sv_msg_parcel_fixed' ) ? zg_b2b_opt( 'sv_msg_parcel_fixed' ) . ' kg' : 'skutečná hmotnost' ) . '. Můžete upravit počet i váhu každého balíku.</p><p>';
+			echo str_replace( '<a ', '<a data-zg-msg="' . esc_attr( $uid ) . '" ', self::link( $order, 'messenger', 'Objednat Messenger', true ) );
+			echo ( 'yes' === zg_b2b_opt( 'sv_msg_test' ) ? '<br><span class="description">TESTOVACÍ prostředí</span>' : '' ) . '</p></div>';
+			$def = (float) zg_b2b_opt( 'sv_msg_parcel_fixed' ) > 0 ? (float) zg_b2b_opt( 'sv_msg_parcel_fixed' ) : 10;
+			?>
+			<script>
+			( function () {
+				var box = document.getElementById( <?php echo wp_json_encode( $uid ); ?> );
+				if ( ! box ) { return; }
+				var n = box.querySelector( '.zg-msg-n' ), wrap = box.querySelector( '.zg-msg-w' ), btn = box.querySelector( 'a[data-zg-msg]' ), def = <?php echo wp_json_encode( $def ); ?>;
+				function inputs() { return wrap.querySelectorAll( 'input' ); }
+				n.addEventListener( 'input', function () {
+					var want = Math.max( 1, Math.min( 99, parseInt( n.value, 10 ) || 1 ) ), have = inputs().length;
+					for ( var i = have; i < want; i++ ) {
+						var l = document.createElement( 'label' );
+						l.style.cssText = 'display:inline-block;margin:0 6px 4px 0';
+						l.innerHTML = ( i + 1 ) + '. <input type="number" min="0.1" max="1000" step="0.1" value="' + def + '" style="width:64px"> kg';
+						wrap.appendChild( l );
+					}
+					while ( inputs().length > want ) { wrap.removeChild( wrap.lastElementChild ); }
+				} );
+				btn.addEventListener( 'click', function () {
+					var w = [];
+					inputs().forEach( function ( i ) { var v = parseFloat( String( i.value ).replace( ',', '.' ) ); if ( v > 0 ) { w.push( v ); } } );
+					if ( ! w.length ) { alert( 'Zadejte váhu alespoň jednoho balíku.' ); return false; }
+					btn.href = btn.href.replace( /&parcels=[^&]*/, '' ) + '&parcels=' + encodeURIComponent( w.join( ',' ) );
+				} );
+			} )();
+			</script>
+			<?php
+			echo '<p style="display:none">';
 		}
 		echo '</p>';
 
@@ -1964,8 +2040,11 @@ class ZG_B2B_SV_Stock {
 			self::recalc( $order ); // DPH položek musí sedět i na faktuře
 			$order->save();
 			self::create_ef_invoice( $order );
+		} elseif ( 'msgreset' === $do ) {
+			self::messenger_reset( $order );
 		} elseif ( 'messenger' === $do ) {
-			$res = self::messenger_order( $order );
+			$manual = isset( $_GET['parcels'] ) ? self::parse_parcels( sanitize_text_field( wp_unslash( $_GET['parcels'] ) ) ) : null; // phpcs:ignore WordPress.Security.NonceVerification -- nonce ověřen výše
+			$res    = self::messenger_order( $order, ( $manual && array_map( 'floatval', $manual ) !== array_map( 'floatval', self::parcels( $order ) ) ) ? $manual : null );
 			if ( is_wp_error( $res ) ) {
 				$order->add_order_note( 'Messenger: objednávka se nepodařila – ' . $res->get_error_message() );
 			}
