@@ -871,6 +871,12 @@ class ZG_B2B_SV_Stock {
 		$state = isset( $_POST['zg_sv_pay_state'] ) ? sanitize_key( wp_unslash( $_POST['zg_sv_pay_state'] ) ) : '';
 		$due   = isset( $_POST['zg_sv_pay_due'] ) ? sanitize_text_field( wp_unslash( $_POST['zg_sv_pay_due'] ) ) : '';
 		self::set_payment( $order, $state, $due );
+		$num = isset( $_POST['zg_sv_inv_number'] ) ? sanitize_text_field( wp_unslash( $_POST['zg_sv_inv_number'] ) ) : '';
+		if ( '' !== $num && ! $order->get_meta( '_zg_sv_ef_invoice' ) ) {
+			$order->update_meta_data( '_zg_sv_ef_invoice', array( 'number' => $num, 'date' => '', 'id' => '' ) );
+			$order->save();
+			$order->add_order_note( 'S&V STOCK: číslo faktury pro S&V zadáno ručně – ' . $num . '.' );
+		}
 	}
 
 	/** Uloží ruční stav platby (stejná struktura jako stav z Eurofaktury, zobrazuje ZG_B2B_EF_Payments). */
@@ -1521,8 +1527,7 @@ class ZG_B2B_SV_Stock {
 		if ( $data['url'] ) {
 			$order->add_order_note( sprintf( __( 'Vaše zásilka (lihoviny) byla předána přepravci Messenger. Sledování: %s', 'zg-b2b' ), $data['url'] ), true );
 		}
-		self::mail_sv( $order );
-		return $data;
+		return $data; // e-mail skladu se odesílá tlačítkem „Odeslat skladu“ (faktura + štítky)
 	}
 
 	/** Štítky PDF (může trvat pár minut po importu). */
@@ -1546,39 +1551,178 @@ class ZG_B2B_SV_Stock {
 		return $bin && 0 === strpos( $bin, '%PDF' ) ? $bin : new WP_Error( 'zg_msg', 'Štítky zatím nejsou k dispozici (zkuste za pár minut).' );
 	}
 
-	/** E-mail S&V STOCK: co vyskladnit, kam a štítky v příloze. */
+	/** Příjemci kopie e-mailu skladu (nastavení „Kopie (Cc)“; prázdné = kontaktní e-mail obchodu). */
+	public static function sv_cc() {
+		$list = array_filter( array_map( 'trim', explode( ',', (string) zg_b2b_opt( 'sv_email_cc' ) ) ), 'is_email' );
+		return $list ? array_values( $list ) : array( zg_b2b_contact_email() );
+	}
+
+	/**
+	 * Faktura Bombora → S&V k objednávce lihovin: uložená (`_zg_sv_ef_invoice`), jinak dohledání
+	 * v Eurofaktuře – faktury odběratele S&V od data objednávky, shoda čísla objednávky
+	 * (reference / text dokladu), jinak jediná faktura se stejnou částkou.
+	 */
+	public static function sv_invoice( WC_Order $order, $search = true ) {
+		$inv = $order->get_meta( '_zg_sv_ef_invoice' );
+		if ( is_array( $inv ) && ! empty( $inv['number'] ) ) {
+			return $inv;
+		}
+		if ( ! $search || ! class_exists( 'ZG_B2B_EF_Client' ) ) {
+			return null;
+		}
+		$created = $order->get_date_created();
+		$params  = array_filter(
+			array(
+				'buyer'            => (string) zg_b2b_opt( 'sv_name' ),
+				'dateOfSupplyFrom' => $created ? $created->date( 'Y-m-d' ) : '',
+			)
+		);
+		$result = ZG_B2B_EF_Client::call( 'SalesInvoiceList', apply_filters( 'zg_b2b_sv_invoice_list_params', $params, $order ), 45 );
+		if ( is_wp_error( $result ) ) {
+			return null;
+		}
+		$list = array_values(
+			array_filter(
+				ZG_B2B_EF_Client::find_list( $result ),
+				function ( $row ) {
+					// jen vystavené (s číslem), ne koncepty a stornované
+					return isset( $row['number'] ) && '' !== (string) $row['number'] && ! ZG_B2B_EF_Client::find( $row, array( 'cancelledByDocumentsRef' ) );
+				}
+			)
+		);
+		$needles = array( (string) $order->get_order_number() ); // faktura z objednávky přijaté nese salesOrderRef
+		$match   = null;
+		$how     = 'čísla objednávky';
+		foreach ( $list as $row ) {
+			if ( ZG_B2B_EF_Client::contains_value( $row, $needles ) ) {
+				$match = $row;
+				break;
+			}
+		}
+		if ( ! $match ) {
+			foreach ( array_slice( $list, 0, 5 ) as $row ) {
+				$n = ZG_B2B_EF_Client::find( $row, array( 'number', 'documentNumber' ) );
+				$d = ZG_B2B_EF_Client::find( $row, array( 'date', 'documentDate' ) );
+				if ( ! $n ) {
+					continue;
+				}
+				$detail = ZG_B2B_EF_Client::call( 'SalesInvoiceGet', array_filter( array( 'number' => $n, 'date' => $d ) ) );
+				if ( ! is_wp_error( $detail ) && ZG_B2B_EF_Client::contains_value( $detail, $needles ) ) {
+					$match = $row;
+					break;
+				}
+			}
+		}
+		if ( ! $match ) {
+			$same = array();
+			foreach ( $list as $row ) {
+				$total = isset( $row['documentAmount'] ) ? $row['documentAmount'] : ( isset( $row['totalAmountInDomCurr'] ) ? $row['totalAmountInDomCurr'] : null );
+				if ( null !== $total && abs( (float) $total - (float) $order->get_total() ) < 0.01 ) {
+					$same[] = $row;
+				}
+			}
+			if ( 1 === count( $same ) ) {
+				$match = $same[0];
+				$how   = 'částky';
+			}
+		}
+		if ( ! $match ) {
+			return null;
+		}
+		$inv = array(
+			'number' => (string) ZG_B2B_EF_Client::find( $match, array( 'number', 'documentNumber' ) ),
+			'date'   => substr( (string) ZG_B2B_EF_Client::find( $match, array( 'date', 'documentDate' ) ), 0, 10 ),
+			'id'     => (string) ZG_B2B_EF_Client::find( $match, array( 'documentID', 'documentId' ) ),
+		);
+		if ( ! $inv['number'] ) {
+			return null;
+		}
+		$order->update_meta_data( '_zg_sv_ef_invoice', $inv );
+		$order->save();
+		$order->add_order_note( 'S&V STOCK: v Eurofaktuře nalezena faktura pro S&V č. ' . $inv['number'] . ' (podle ' . $how . ').' );
+		return $inv;
+	}
+
+	/** PDF faktury Bombora → S&V z Eurofaktury (binární obsah) nebo WP_Error. */
+	public static function sv_invoice_pdf( WC_Order $order ) {
+		$inv = self::sv_invoice( $order );
+		if ( ! $inv ) {
+			return new WP_Error( 'zg_sv', 'Faktura pro S&V v Eurofaktuře nenalezena – vystavte ji z objednávky ' . $order->get_order_number() . ', nebo zadejte její číslo.' );
+		}
+		$params = ! empty( $inv['id'] ) ? array( 'documentID' => $inv['id'] ) : array_filter( array( 'number' => $inv['number'], 'date' => $inv['date'] ) );
+		$res    = ZG_B2B_EF_Client::call( 'SalesInvoiceGetPDF', $params, 45 );
+		$pdf    = is_wp_error( $res ) ? null : ZG_B2B_EF_Client::find_pdf( $res );
+		return $pdf ? $pdf : new WP_Error( 'zg_sv', 'PDF faktury ' . $inv['number'] . ' se nepodařilo stáhnout z Eurofaktury' . ( is_wp_error( $res ) ? ': ' . $res->get_error_message() : '.' ) );
+	}
+
+	/**
+	 * E-mail skladu (tlačítko „Odeslat skladu“): co vyskladnit, kam, platba;
+	 * v příloze faktura Bombora → S&V a štítky Messenger (obojí povinné). Vrací true nebo WP_Error.
+	 */
 	public static function mail_sv( WC_Order $order ) {
 		$to = zg_b2b_opt( 'sv_email' );
 		if ( ! is_email( $to ) ) {
-			return;
+			return new WP_Error( 'zg_sv', 'Chybí e-mail skladu (nastavení S&V STOCK → E-mail skladu).' );
 		}
-		$msg  = $order->get_meta( '_zg_sv_msg' );
+		$msg = $order->get_meta( '_zg_sv_msg' );
+		if ( empty( $msg['id'] ) ) {
+			return new WP_Error( 'zg_sv', 'Nejdřív objednejte Messenger (štítky).' );
+		}
+		$labels = self::labels_pdf( $order );
+		if ( is_wp_error( $labels ) ) {
+			return $labels;
+		}
+		$invoice = self::sv_invoice_pdf( $order );
+		if ( is_wp_error( $invoice ) ) {
+			return $invoice;
+		}
+		$inv  = self::sv_invoice( $order, false );
 		$rows = '';
 		foreach ( $order->get_items() as $item ) {
 			$p     = $item->get_product();
-			$rows .= '<tr><td>' . esc_html( $p ? $p->get_sku() : '' ) . '</td><td>' . esc_html( $item->get_name() ) . '</td><td style="text-align:right"><strong>' . (int) $item->get_quantity() . '</strong></td></tr>';
+			$ct    = self::carton_size( $p );
+			$rows .= '<tr><td>' . esc_html( $p ? $p->get_sku() : '' ) . '</td><td>' . esc_html( $item->get_name() ) . '</td><td style="text-align:right"><strong>' . (int) $item->get_quantity() . '</strong>' . ( $ct > 0 ? ' (' . esc_html( round( $item->get_quantity() / $ct, 2 ) ) . ' kart.)' : '' ) . '</td></tr>';
 		}
 		$addr = $order->has_shipping_address() ? $order->get_formatted_shipping_address() : $order->get_formatted_billing_address();
 		$html = '<p>Prosíme o vyskladnění a předání kurýrovi Messenger.</p>'
-			. '<p><strong>Objednávka:</strong> ' . esc_html( $order->get_order_number() ) . '<br><strong>Messenger:</strong> ' . esc_html( isset( $msg['id'] ) ? $msg['id'] : '—' ) . ( ! empty( $msg['tracking'] ) ? ' / ' . esc_html( $msg['tracking'] ) : '' ) . '</p>'
+			. '<p><strong>Objednávka:</strong> ' . esc_html( $order->get_order_number() )
+			. '<br><strong>Messenger:</strong> ' . esc_html( $msg['id'] ) . ( ! empty( $msg['tracking'] ) ? ' / ' . esc_html( $msg['tracking'] ) : '' ) . ' – ' . count( self::parcels( $order ) ) . ' bal.'
+			. '<br><strong>Faktura Bombora → S&amp;V:</strong> ' . esc_html( $inv['number'] ) . '</p>'
 			. '<table cellpadding="6" style="border-collapse:collapse;width:100%" border="1"><tr><th>Kód</th><th>Produkt</th><th>Ks</th></tr>' . $rows . '</table>'
 			. '<p><strong>Platba:</strong> ' . esc_html( $order->get_payment_method_title() ) . ( self::cod_amount( $order ) ? ' – <strong>dobírka ' . wp_kses_post( wc_price( self::cod_amount( $order ), array( 'currency' => $order->get_currency() ) ) ) . '</strong> (vybírá kurýr; fakturujte se způsobem úhrady dobírka)' : '' ) . '</p>'
 			. '<p><strong>Doručení:</strong><br>' . wp_kses_post( $addr ) . '<br>' . esc_html( $order->get_billing_phone() ) . '</p>'
 			. '<p><strong>Fakturujte zákazníkovi:</strong><br>' . wp_kses_post( $order->get_formatted_billing_address() ) . '<br>' . esc_html( $order->get_billing_email() ) . '</p>'
-			. '<p>Fakturu pro zákazníka prosíme poslat na ' . esc_html( zg_b2b_contact_email() ) . '.</p>';
-		$files = array();
-		$pdf   = self::labels_pdf( $order );
-		if ( ! is_wp_error( $pdf ) ) {
-			$tmp = trailingslashit( get_temp_dir() ) . 'Messenger-stitky-' . $order->get_order_number() . '.pdf';
-			file_put_contents( $tmp, $pdf ); // phpcs:ignore WordPress.WP.AlternativeFunctions
-			$files[] = $tmp;
+			. '<p>V příloze: faktura ' . esc_html( $inv['number'] ) . ' a štítky Messenger. Fakturu pro zákazníka prosíme poslat na ' . esc_html( zg_b2b_contact_email() ) . '.</p>';
+
+		$dir   = trailingslashit( get_temp_dir() ) . 'zg-sv-' . wp_generate_password( 12, false );
+		wp_mkdir_p( $dir );
+		$files = array(
+			$dir . '/' . sanitize_file_name( 'Faktura-' . $inv['number'] . '.pdf' ),
+			$dir . '/' . sanitize_file_name( 'Messenger-stitky-' . $order->get_order_number() . '.pdf' ),
+		);
+		// phpcs:disable WordPress.WP.AlternativeFunctions
+		file_put_contents( $files[0], $invoice );
+		file_put_contents( $files[1], $labels );
+		// phpcs:enable
+		$cc      = self::sv_cc();
+		$headers = array( 'Content-Type: text/html; charset=UTF-8', 'Reply-To: ' . zg_b2b_contact_email() );
+		foreach ( $cc as $c ) {
+			$headers[] = 'Cc: ' . $c;
 		}
-		$headers = array( 'Content-Type: text/html; charset=UTF-8', 'Reply-To: ' . zg_b2b_contact_email(), 'Cc: ' . zg_b2b_contact_email() );
-		WC()->mailer()->send( $to, 'Objednávka lihovin #' . $order->get_order_number() . ' – Messenger ' . ( isset( $msg['id'] ) ? $msg['id'] : '' ), WC()->mailer()->wrap_message( 'Objednávka lihovin k expedici', $html ), $headers, $files );
+		$sent = WC()->mailer()->send( $to, 'Objednávka lihovin #' . $order->get_order_number() . ' – Messenger ' . $msg['id'], WC()->mailer()->wrap_message( 'Objednávka lihovin k expedici', $html ), $headers, $files );
 		foreach ( $files as $f ) {
 			wp_delete_file( $f );
 		}
-		$order->add_order_note( 'S&V STOCK: e-mail k expedici odeslán na ' . $to . ( $files ? ' (se štítky).' : ' (štítky zatím nebyly k dispozici – pošlete je tlačítkem „Poslat S&V znovu“).' ) );
+		@rmdir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions
+		if ( ! $sent ) {
+			return new WP_Error( 'zg_sv', 'E-mail se nepodařilo odeslat (wp_mail selhal).' );
+		}
+		$log   = (array) $order->get_meta( '_zg_sv_mailed' );
+		$log[] = array( 'date' => current_time( 'mysql' ), 'to' => $to, 'cc' => implode( ', ', $cc ), 'invoice' => $inv['number'] );
+		$order->update_meta_data( '_zg_sv_mailed', array_values( array_filter( $log ) ) );
+		$order->save();
+		$order->add_order_note( 'S&V STOCK: e-mail skladu odeslán na ' . $to . ' (Cc: ' . implode( ', ', $cc ) . ') – přílohy: faktura ' . $inv['number'] . ', štítky Messenger.' );
+		return true;
 	}
 
 	/* ---------------------------------------------------------------------
@@ -1720,11 +1864,26 @@ class ZG_B2B_SV_Stock {
 		echo '<hr><p><strong>2. Messenger</strong><br>';
 		if ( $msg ) {
 			echo 'č. ' . esc_html( $msg['id'] ) . ( $msg['tracking'] ? ' / ' . esc_html( $msg['tracking'] ) : '' ) . ( $msg['url'] ? ' – <a href="' . esc_url( $msg['url'] ) . '" target="_blank">sledovat</a>' : '' ) . '</p><p>';
-			echo str_replace( '<a ', '<a target="_blank" ', self::link( $order, 'labels', 'Štítky PDF', true ) ) . ' ' . self::link( $order, 'mailsv', 'Poslat S&V znovu' );
+			echo str_replace( '<a ', '<a target="_blank" ', self::link( $order, 'labels', 'Štítky PDF', true ) );
 		} else {
 			echo self::link( $order, 'messenger', 'Objednat Messenger' ) . '<br><span class="description">' . esc_html( count( self::parcels( $order ) ) . ' bal. = štítků · ' . array_sum( self::parcels( $order ) ) . ' kg' ) . ( 'yes' === zg_b2b_opt( 'sv_msg_test' ) ? ' – TESTOVACÍ prostředí' : '' ) . '</span>';
 		}
 		echo '</p>';
+
+		// Odeslání skladu: faktura Bombora → S&V + štítky Messenger.
+		$inv    = self::sv_invoice( $order, false );
+		$mailed = array_values( array_filter( (array) $order->get_meta( '_zg_sv_mailed' ) ) );
+		$last   = $mailed ? end( $mailed ) : null;
+		echo '<hr><p><strong>Odeslat skladu</strong><br><span class="description">Komu: ' . esc_html( zg_b2b_opt( 'sv_email' ) ? zg_b2b_opt( 'sv_email' ) : '— (doplňte v nastavení)' ) . '<br>Cc: ' . esc_html( implode( ', ', self::sv_cc() ) ) . '</span></p>';
+		echo '<p>' . ( $inv ? '✔ Faktura S&amp;V: <strong>' . esc_html( $inv['number'] ) . '</strong>' : '✖ Faktura S&amp;V: nenalezena ' . self::link( $order, 'svinvfind', 'Najít v Eurofaktuře' ) ) . '<br>'
+			. ( $msg ? '✔ Štítky Messenger: ' . esc_html( $msg['id'] ) : '✖ Štítky: objednejte Messenger' ) . '</p>';
+		if ( ! $inv ) {
+			echo '<p><label>Nebo číslo faktury z Eurofaktury<br><input type="text" name="zg_sv_inv_number" placeholder="např. 2026-00123" style="width:100%"></label><span class="description">Uloží se tlačítkem „Aktualizovat“ objednávky.</span></p>';
+		}
+		echo '<p>' . str_replace( '<a ', '<a onclick="return confirm(\'Odeslat e-mail skladu s fakturou a štítky?\')" ', self::link( $order, 'mailsv', $last ? 'Odeslat skladu znovu' : 'Odeslat skladu (faktura + štítky)', ! $last ) ) . '</p>';
+		if ( $last ) {
+			echo '<p class="description">Odesláno ' . esc_html( mysql2date( 'j. n. Y H:i', $last['date'] ) ) . ( count( $mailed ) > 1 ? ' (' . count( $mailed ) . '×)' : '' ) . ' na ' . esc_html( $last['to'] ) . '.</p>';
+		}
 
 		// Faktury S&V pro zákazníka.
 		echo '<hr><p><strong>3. Faktura S&amp;V pro zákazníka</strong></p>';
@@ -1811,7 +1970,14 @@ class ZG_B2B_SV_Stock {
 				$order->add_order_note( 'Messenger: objednávka se nepodařila – ' . $res->get_error_message() );
 			}
 		} elseif ( 'mailsv' === $do ) {
-			self::mail_sv( $order );
+			$res = self::mail_sv( $order );
+			if ( is_wp_error( $res ) ) {
+				$order->add_order_note( 'S&V STOCK: e-mail skladu neodeslán – ' . $res->get_error_message() );
+			}
+		} elseif ( 'svinvfind' === $do ) {
+			if ( ! self::sv_invoice( $order ) ) {
+				$order->add_order_note( 'S&V STOCK: faktura pro S&V v Eurofaktuře nenalezena (odběratel ' . zg_b2b_opt( 'sv_name' ) . ', od data objednávky, číslo ' . $order->get_order_number() . ' nebo stejná částka).' );
+			}
 		} elseif ( 'labels' === $do ) {
 			$pdf = self::labels_pdf( $order );
 			if ( ! is_wp_error( $pdf ) ) {
@@ -1850,6 +2016,7 @@ class ZG_B2B_SV_Stock {
 			'sv_shipping'      => 'keep',
 			'sv_ef_invoice'    => 'no',
 			'sv_email'         => '',
+			'sv_email_cc'      => '',
 			'sv_invoice_to'    => '',
 			'sv_due_days'      => '14',
 			'sv_name'          => 'S & V STOCK s.r.o.',
@@ -1889,6 +2056,7 @@ class ZG_B2B_SV_Stock {
 		$out['sv_shipping']   = isset( $in['sv_shipping'] ) && 'move' === $in['sv_shipping'] ? 'move' : 'keep';
 		$out['sv_ef_invoice'] = empty( $in['sv_ef_invoice'] ) ? 'no' : 'yes';
 		$out['sv_email']      = isset( $in['sv_email'] ) && is_email( $in['sv_email'] ) ? sanitize_email( $in['sv_email'] ) : '';
+		$out['sv_email_cc']   = isset( $in['sv_email_cc'] ) ? implode( ', ', array_filter( array_map( 'sanitize_email', array_map( 'trim', explode( ',', (string) $in['sv_email_cc'] ) ) ), 'is_email' ) ) : '';
 		$out['sv_due_days']   = isset( $in['sv_due_days'] ) && (int) $in['sv_due_days'] > 0 ? (string) min( 365, (int) $in['sv_due_days'] ) : '14';
 		$out['sv_invoice_to'] = isset( $in['sv_invoice_to'] ) && is_email( $in['sv_invoice_to'] ) ? sanitize_email( $in['sv_invoice_to'] ) : '';
 		foreach ( array( 'sv_name', 'sv_ico', 'sv_dic', 'sv_street', 'sv_house', 'sv_city', 'sv_zip', 'sv_contact', 'sv_phone', 'sv_ef_wh_value', 'sv_msg_customer', 'sv_msg_import', 'sv_msg_type', 'sv_msg_parcel_kg', 'sv_msg_parcel_fixed', 'sv_msg_format' ) as $k ) {
@@ -1942,7 +2110,8 @@ class ZG_B2B_SV_Stock {
 			<tr><th scope="row">Eurofaktura</th><td><p>Po rozdělení se objednávka lihovin vždy založí v Eurofaktuře jako <strong>objednávka přijatá</strong> (odběratel S&amp;V). Fakturu z ní vystavujete ručně v Eurofaktuře.</p>
 				<label><input type="checkbox" name="zg_b2b_settings[sv_ef_invoice]" value="1" <?php checked( 'yes', isset( $s['sv_ef_invoice'] ) ? $s['sv_ef_invoice'] : 'no' ); ?>> Zobrazit v objednávce tlačítko „Vystavit fakturu Bombora → S&amp;V“ (vystaví fakturu přes API)</label></td></tr>
 			<?php
-			$f( 'sv_email', 'E-mail S&V (expedice)', 'Sem odejde objednávka k vyskladnění se štítky Messenger (kopie vám).', 'email' );
+			$f( 'sv_email', 'E-mail skladu (expedice)', 'Komu odejde tlačítkem „Odeslat skladu“ objednávka lihovin s fakturou Bombora → S&amp;V a štítky Messenger v PDF.', 'email' );
+			$f( 'sv_email_cc', 'E-mail skladu – kopie (Cc)', 'Jedna nebo více adres oddělených čárkou. Prázdné = ' . esc_html( zg_b2b_contact_email() ) . '.', 'text', '360px' );
 			$f( 'sv_due_days', 'Interní splatnost faktur S&V (dny)', 'Jen pro vaši kontrolu (box objednávky ukáže „Po splatnosti“). Zákazník splatnost ani „Nezaplaceno“ nevidí – řídí se fakturou S&amp;V; v Můj účet vidí jen „Zaplaceno“, až ho označíte.', 'text', '80px' );
 			$f( 'sv_invoice_to', 'Faktura pro S&V ke kontrole', 'Kam poslat PDF faktury Bombora → S&amp;V. Prázdné = ' . esc_html( zg_b2b_contact_email() ) . '.', 'email' );
 			$f( 'sv_name', 'S&V – název' );
