@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.32.0] - 2026-12-02
+
+### Přidáno
+- Messenger: u dobírky se posílá `variabilni_symbol` (pod ním Messenger pošle vybranou dobírku). Zdroj v nastavení „Messenger – variabilní symbol“: číslo objednávky (výchozí), číslo faktury S&V pro zákazníka, nebo faktury Bombora → S&V; jen číslice, max. 10, bez faktury číslo objednávky. Před objednáním jde VS v objednávce ručně upravit; objednaná zásilka ukazuje použitý VS a poznámka ho uvádí.
+
 ## [1.31.0] - 2026-12-02
 
 ### Přidáno

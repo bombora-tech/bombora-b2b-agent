@@ -1465,7 +1465,30 @@ class ZG_B2B_SV_Stock {
 		return $out ? array_slice( $out, 0, 99 ) : null;
 	}
 
-	public static function messenger_order( WC_Order $order, $override = null ) {
+	/**
+	 * Variabilní symbol dobírky (pod ním Messenger pošle vybranou dobírku): jen číslice, max. 10.
+	 * Zdroj podle nastavení „Messenger – variabilní symbol“: číslo objednávky, faktura S&V pro
+	 * zákazníka (poslední nahraná), nebo faktura Bombora → S&V; chybí-li faktura, číslo objednávky.
+	 */
+	public static function msg_vs( WC_Order $order ) {
+		$src = '';
+		$opt = (string) zg_b2b_opt( 'sv_msg_vs' );
+		if ( 'sv_invoice' === $opt ) {
+			$list = self::invoices( $order );
+			$last = $list ? end( $list ) : null;
+			$src  = $last && ! empty( $last['number'] ) ? $last['number'] : '';
+		} elseif ( 'ef_invoice' === $opt ) {
+			$inv = self::sv_invoice( $order, false );
+			$src = $inv ? $inv['number'] : '';
+		}
+		$vs = substr( preg_replace( '/\D+/', '', (string) $src ), -10 );
+		if ( '' === $vs ) {
+			$vs = substr( preg_replace( '/\D+/', '', (string) $order->get_order_number() ), -10 );
+		}
+		return ltrim( $vs, '0' ) !== '' ? $vs : '';
+	}
+
+	public static function messenger_order( WC_Order $order, $override = null, $vs = null ) {
 		if ( $order->get_meta( '_zg_sv_msg' ) ) {
 			return new WP_Error( 'zg_msg', 'Messenger už je objednaný.' );
 		}
@@ -1503,6 +1526,7 @@ class ZG_B2B_SV_Stock {
 			'poznamka_kam'          => mb_substr( 'Objednávka ' . $order->get_order_number() . ( $order->get_customer_note() ? ' – ' . $order->get_customer_note() : '' ), 0, 250 ),
 			'dobirka'               => self::cod_amount( $order ) > 0 ? 1 : 0, // Messenger: přepínač 0/1
 			'dobirka_castka'        => self::cod_amount( $order ), // jen částka za lihoviny
+			'variabilni_symbol'     => self::cod_amount( $order ) > 0 ? ( $vs ? $vs : self::msg_vs( $order ) ) : '',
 			'typ_prepravy'          => (int) zg_b2b_opt( 'sv_msg_type' ),
 			'hmotnost'              => round( array_sum( $parcels ), 1 ),
 			'baliky'                => $baliky,
@@ -1510,6 +1534,9 @@ class ZG_B2B_SV_Stock {
 			'kontrola_veku'         => 'yes' === zg_b2b_opt( 'sv_msg_age' ) ? 1 : 0,
 			'kod_zasilky'           => 'VO-' . $order->get_order_number(),
 		);
+		if ( '' === $body['variabilni_symbol'] ) {
+			unset( $body['variabilni_symbol'] );
+		}
 		$body = apply_filters( 'zg_b2b_sv_messenger_body', $body, $order );
 		$res  = self::msg_post( 'JSON/importParcel', $body );
 		if ( is_wp_error( $res ) ) {
@@ -1538,10 +1565,11 @@ class ZG_B2B_SV_Stock {
 			'url'      => isset( $r['trackingURL'] ) ? (string) $r['trackingURL'] : '',
 			'date'     => current_time( 'mysql' ),
 			'parcels'  => $parcels,
+			'vs'       => isset( $body['variabilni_symbol'] ) ? $body['variabilni_symbol'] : '',
 		);
 		$order->update_meta_data( '_zg_sv_msg', $data );
 		$order->save();
-		$order->add_order_note( 'Messenger: objednáno, č. ' . $data['id'] . ( $data['tracking'] ? ', zásilka ' . $data['tracking'] : '' ) . ', ' . $count . ' bal., ' . round( array_sum( $parcels ), 1 ) . ' kg (' . implode( ' + ', $parcels ) . ')' . ( $override ? ', ručně upraveno' : '' ) . '.' );
+		$order->add_order_note( 'Messenger: objednáno, č. ' . $data['id'] . ( $data['tracking'] ? ', zásilka ' . $data['tracking'] : '' ) . ', ' . $count . ' bal., ' . round( array_sum( $parcels ), 1 ) . ' kg (' . implode( ' + ', $parcels ) . ')' . ( $override ? ', ručně upraveno' : '' ) . ( ! empty( $body['variabilni_symbol'] ) ? ', dobírka ' . $body['dobirka_castka'] . ' Kč, VS ' . $body['variabilni_symbol'] : '' ) . '.' );
 		if ( $data['url'] ) {
 			$order->add_order_note( sprintf( __( 'Vaše zásilka (lihoviny) byla předána přepravci Messenger. Sledování: %s', 'zg-b2b' ), $data['url'] ), true );
 		}
@@ -1902,6 +1930,9 @@ class ZG_B2B_SV_Stock {
 			if ( ! empty( $msg['parcels'] ) ) {
 				echo '<br><span class="description">' . esc_html( count( $msg['parcels'] ) . ' bal.: ' . implode( ' + ', $msg['parcels'] ) . ' kg' ) . '</span>';
 			}
+			if ( ! empty( $msg['vs'] ) ) {
+				echo '<br><span class="description">Dobírka – VS ' . esc_html( $msg['vs'] ) . '</span>';
+			}
 			echo '</p><p>';
 			echo str_replace( '<a ', '<a target="_blank" ', self::link( $order, 'labels', 'Štítky PDF', true ) ) . ' ';
 			echo str_replace( '<a ', '<a onclick="return confirm(\'Zadat přepravu znovu? Zásilka ' . esc_js( $msg['id'] ) . ' se v e-shopu zruší (u Messengeru ji zrušte ručně, pokud už není) a půjde objednat novou.\')" ', self::link( $order, 'msgreset', 'Zadat přepravu znovu' ) );
@@ -1915,6 +1946,9 @@ class ZG_B2B_SV_Stock {
 				echo '<label style="display:inline-block;margin:0 6px 4px 0">' . ( $i + 1 ) . '. <input type="number" min="0.1" max="1000" step="0.1" value="' . esc_attr( $w ) . '" style="width:64px"> kg</label>';
 			}
 			echo '</p><p class="description">Předvyplněno: 1 karton = 1 balík, ' . esc_html( zg_b2b_opt( 'sv_msg_parcel_fixed' ) ? zg_b2b_opt( 'sv_msg_parcel_fixed' ) . ' kg' : 'skutečná hmotnost' ) . '. Můžete upravit počet i váhu každého balíku.</p><p>';
+			if ( self::cod_amount( $order ) > 0 ) {
+				echo '<label>Variabilní symbol dobírky <input type="text" class="zg-msg-vs" inputmode="numeric" maxlength="10" pattern="[0-9]{1,10}" value="' . esc_attr( self::msg_vs( $order ) ) . '" style="width:130px"></label><br><span class="description">Dobírka ' . esc_html( wc_format_localized_price( self::cod_amount( $order ) ) ) . ' Kč – pod tímto VS ji Messenger pošle na účet.</span></p><p>';
+			}
 			echo str_replace( '<a ', '<a data-zg-msg="' . esc_attr( $uid ) . '" ', self::link( $order, 'messenger', 'Objednat Messenger', true ) );
 			echo ( 'yes' === zg_b2b_opt( 'sv_msg_test' ) ? '<br><span class="description">TESTOVACÍ prostředí</span>' : '' ) . '</p></div>';
 			$def = (float) zg_b2b_opt( 'sv_msg_parcel_fixed' ) > 0 ? (float) zg_b2b_opt( 'sv_msg_parcel_fixed' ) : 10;
@@ -1939,7 +1973,9 @@ class ZG_B2B_SV_Stock {
 					var w = [];
 					inputs().forEach( function ( i ) { var v = parseFloat( String( i.value ).replace( ',', '.' ) ); if ( v > 0 ) { w.push( v ); } } );
 					if ( ! w.length ) { alert( 'Zadejte váhu alespoň jednoho balíku.' ); return false; }
-					btn.href = btn.href.replace( /&parcels=[^&]*/, '' ) + '&parcels=' + encodeURIComponent( w.join( ',' ) );
+					var vs = box.querySelector( '.zg-msg-vs' ), vsv = vs ? String( vs.value ).replace( /\D+/g, '' ) : '';
+					if ( vs && ! vsv ) { alert( 'Zadejte variabilní symbol dobírky (jen číslice).' ); return false; }
+					btn.href = btn.href.replace( /&(parcels|vs)=[^&]*/g, '' ) + '&parcels=' + encodeURIComponent( w.join( ',' ) ) + ( vsv ? '&vs=' + vsv : '' );
 				} );
 			} )();
 			</script>
@@ -2094,7 +2130,8 @@ class ZG_B2B_SV_Stock {
 			self::messenger_reset( $order );
 		} elseif ( 'messenger' === $do ) {
 			$manual = isset( $_GET['parcels'] ) ? self::parse_parcels( sanitize_text_field( wp_unslash( $_GET['parcels'] ) ) ) : null; // phpcs:ignore WordPress.Security.NonceVerification -- nonce ověřen výše
-			$res    = self::messenger_order( $order, ( $manual && array_map( 'floatval', $manual ) !== array_map( 'floatval', self::parcels( $order ) ) ) ? $manual : null );
+			$vs     = isset( $_GET['vs'] ) ? substr( preg_replace( '/\D+/', '', sanitize_text_field( wp_unslash( $_GET['vs'] ) ) ), -10 ) : null; // phpcs:ignore WordPress.Security.NonceVerification
+			$res    = self::messenger_order( $order, ( $manual && array_map( 'floatval', $manual ) !== array_map( 'floatval', self::parcels( $order ) ) ) ? $manual : null, $vs ? $vs : null );
 			if ( is_wp_error( $res ) ) {
 				$order->add_order_note( 'Messenger: objednávka se nepodařila – ' . $res->get_error_message() );
 			}
@@ -2165,6 +2202,7 @@ class ZG_B2B_SV_Stock {
 			'sv_msg_type'      => '',
 			'sv_msg_test'      => 'yes',
 			'sv_msg_age'       => 'yes',
+			'sv_msg_vs'        => 'order',
 			'sv_msg_parcel_kg' => '8',
 			'sv_msg_parcel_fixed' => '10',
 			'sv_msg_by_carton' => 'yes',
@@ -2195,6 +2233,7 @@ class ZG_B2B_SV_Stock {
 		$out['sv_msg_password'] = isset( $in['sv_msg_password'] ) && '' !== trim( $in['sv_msg_password'] ) ? sanitize_text_field( $in['sv_msg_password'] ) : ( isset( $old['sv_msg_password'] ) ? $old['sv_msg_password'] : '' );
 		$out['sv_msg_test']     = empty( $in['sv_msg_test'] ) ? 'no' : 'yes';
 		$out['sv_msg_age']      = empty( $in['sv_msg_age'] ) ? 'no' : 'yes';
+		$out['sv_msg_vs']       = isset( $in['sv_msg_vs'] ) && in_array( $in['sv_msg_vs'], array( 'order', 'sv_invoice', 'ef_invoice' ), true ) ? $in['sv_msg_vs'] : 'order';
 		$out['sv_msg_by_carton'] = empty( $in['sv_msg_by_carton'] ) ? 'no' : 'yes';
 		return $out;
 	}
@@ -2262,6 +2301,14 @@ class ZG_B2B_SV_Stock {
 			$f( 'sv_msg_parcel_kg', 'Max. kg na balík', 'Jen pro produkty bez velikosti kartonu (nebo když je počítání podle kartonů vypnuté): balíky = hmotnost / tato hodnota.', 'text', '80px' );
 			$f( 'sv_msg_format', 'Formát štítků', '2 = A4, 3 = termo 105×66, 4 = termo 100×150; prázdné = výchozí z Messengeru.', 'text', '80px' );
 			?>
+			<tr><th scope="row">Messenger – variabilní symbol</th><td>
+				<?php $vs_opt = isset( $s['sv_msg_vs'] ) ? $s['sv_msg_vs'] : 'order'; ?>
+				<select name="zg_b2b_settings[sv_msg_vs]">
+					<option value="order" <?php selected( 'order', $vs_opt ); ?>>Číslo objednávky (číslice, např. GG2690003 → 2690003)</option>
+					<option value="sv_invoice" <?php selected( 'sv_invoice', $vs_opt ); ?>>Číslo faktury S&amp;V pro zákazníka (nahraná)</option>
+					<option value="ef_invoice" <?php selected( 'ef_invoice', $vs_opt ); ?>>Číslo faktury Bombora → S&amp;V (Eurofaktura)</option>
+				</select>
+				<p class="description">Posílá se jen u dobírky. Jen číslice, max. 10 (např. 2026-06768 → 202606768). Když faktura ještě není, použije se číslo objednávky. Před objednáním jde VS v objednávce ručně upravit.</p></td></tr>
 			<tr><th scope="row">Messenger – volby</th><td>
 				<label><input type="checkbox" name="zg_b2b_settings[sv_msg_by_carton]" value="1" <?php checked( 'yes', isset( $s['sv_msg_by_carton'] ) ? $s['sv_msg_by_carton'] : 'yes' ); ?>> Počet balíků (štítků) podle kartonů – 1 karton = 1 balík; velikost kartonu = krok množství produktu (Min Max Quantities)</label><br>
 				<label><input type="checkbox" name="zg_b2b_settings[sv_msg_age]" value="1" <?php checked( 'yes', $s['sv_msg_age'] ); ?>> Kontrola věku při doručení</label><br>
