@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.30.0] - 2026-12-02
+
+### Přidáno
+- Detail objednávky (všechny objednávky): výběr „Způsob platby“ ve sloupci Obecné. Synchronizuje se do nativního pole WooCommerce (Fakturace → Způsob platby) a ukládá se tlačítkem „Aktualizovat“. Mění se jen e-shop (Eurofaktura ani Messenger ne); změna se zapíše do poznámky objednávky.
+- Je-li u objednávky lihovin už objednaný Messenger, karta upozorní a při změně dobírka ↔ bez dobírky se zapíše poznámka, že je potřeba „Zadat přepravu znovu“.
+
+## [1.29.0] - 2026-12-01
+
+### Přidáno
+- Messenger: tlačítko „Zadat přepravu znovu“ u objednané zásilky – zásilku přesune do historie (`_zg_sv_msg_old`) a umožní objednat Messenger znovu (např. po smazání zásilky v rozhraní Messengeru). Zásilku u Messengeru neruší.
+- Messenger: před objednáním lze ručně upravit počet balíků (štítků) a váhu každého balíku (předvyplněno podle kartonů / „Hmotnost 1 balíku“). Ruční úprava se poznamená do poznámky objednávky.
+- U objednané zásilky se ukazuje počet a váhy balíků; e-mail skladu uvádí skutečně objednaný počet balíků.
+
+### Změněno
+- Messenger `hmotnost` se posílá s přesností na 0,1 kg (součet vah balíků).
+
 ## [1.28.0] - 2026-12-01
 
 ### Přidáno
