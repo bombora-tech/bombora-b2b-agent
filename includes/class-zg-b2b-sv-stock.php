@@ -48,6 +48,7 @@ class ZG_B2B_SV_Stock {
 		add_action( 'edit_form_top', array( __CLASS__, 'render_top' ) );
 		add_action( 'admin_post_zg_b2b_sv', array( __CLASS__, 'admin_action' ) );
 		add_action( 'admin_post_zg_b2b_sv_upload', array( __CLASS__, 'admin_upload' ) );
+		add_action( 'admin_notices', array( __CLASS__, 'flash_show' ) );
 		add_action( 'woocommerce_process_shop_order_meta', array( __CLASS__, 'save_payment' ), 60 );
 		add_filter( 'woocommerce_webhook_should_deliver', array( __CLASS__, 'block_ef_webhook' ), 20, 3 );
 		// Napojení e-shopu v Eurofaktuře stahuje objednávky přes REST API (klíč „Eurofaktura“) –
@@ -1295,6 +1296,7 @@ class ZG_B2B_SV_Stock {
 			wp_safe_redirect( $back );
 			exit;
 		}
+		self::flash_start( $order );
 		$tmp  = $_FILES['zg_sv_pdf']['tmp_name']; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
 		$head = file_get_contents( $tmp, false, null, 0, 4 ); // phpcs:ignore WordPress.WP.AlternativeFunctions
 		if ( '%PDF' !== $head ) {
@@ -1997,6 +1999,53 @@ class ZG_B2B_SV_Stock {
 		// phpcs:enable
 	}
 
+	/* ---------------------------------------------------------------------
+	 * Hlášení výsledku akce (Messenger, e-mail skladu, faktury…) nahoře v objednávce.
+	 * Poznámky objednávky přidané během akce se po přesměrování ukážou jako admin notice
+	 * – zelená = úspěch, červená = chyba / upozornění (s důvodem).
+	 * ------------------------------------------------------------------- */
+
+	private static $flash_order = null;
+	private static $flash_from  = 0;
+
+	private static function flash_start( WC_Order $order ) {
+		self::$flash_order = $order;
+		self::$flash_from  = time() - 1;
+		add_filter( 'wp_redirect', array( __CLASS__, 'flash_on_redirect' ) );
+	}
+
+	public static function flash_on_redirect( $location ) {
+		if ( self::$flash_order ) {
+			$items = array();
+			$notes = wc_get_order_notes( array( 'order_id' => self::$flash_order->get_id(), 'type' => 'internal', 'limit' => 10 ) );
+			foreach ( array_reverse( $notes ) as $n ) {
+				if ( $n->date_created && $n->date_created->getTimestamp() >= self::$flash_from ) {
+					$text    = trim( wp_strip_all_tags( $n->content ) );
+					$bad     = (bool) preg_match( '/nepodařil|neodeslán|nenalezen|chyb|chybí|selhal|nelze|pozor|nejdřív|neplatn|není PDF/iu', $text );
+					$items[] = array( 'type' => $bad ? 'error' : 'success', 'text' => $text, 'order' => self::$flash_order->get_order_number() );
+				}
+			}
+			if ( $items ) {
+				set_transient( 'zg_sv_flash_' . get_current_user_id(), $items, 300 );
+			}
+			self::$flash_order = null;
+		}
+		return $location;
+	}
+
+	public static function flash_show() {
+		$key   = 'zg_sv_flash_' . get_current_user_id();
+		$items = get_transient( $key );
+		if ( ! $items ) {
+			return;
+		}
+		delete_transient( $key );
+		foreach ( (array) $items as $it ) {
+			$err = 'error' === $it['type'];
+			echo '<div class="notice notice-' . ( $err ? 'error' : 'success' ) . ' is-dismissible zg-sv-flash" style="border-left-width:6px"><p style="font-size:14px"><strong>' . ( $err ? '✖ ' : '✔ ' ) . '#' . esc_html( $it['order'] ) . ':</strong> ' . esc_html( $it['text'] ) . '</p></div>';
+		}
+	}
+
 	public static function admin_action() {
 		$order_id = isset( $_GET['order'] ) ? absint( $_GET['order'] ) : 0;
 		check_admin_referer( 'zg_b2b_sv_' . $order_id );
@@ -2010,6 +2059,7 @@ class ZG_B2B_SV_Stock {
 			wp_safe_redirect( $back );
 			exit;
 		}
+		self::flash_start( $order );
 		if ( 'split' === $do ) {
 			$r = self::split( $order );
 			if ( is_wp_error( $r ) ) {
