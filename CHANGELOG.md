@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.31.0] - 2026-12-02
+
+### Přidáno
+- S&V STOCK / Messenger: výsledek akce (objednání Messengeru, zadat přepravu znovu, e-mail skladu, hledání faktury, nahrání faktury, štítky, rozdělení…) se po přesměrování ukáže nahoře v objednávce jako výrazné hlášení – zelené ✔ při úspěchu, červené ✖ s důvodem chyby (z poznámek objednávky přidaných během akce).
+
 ## [1.30.0] - 2026-12-02
 
 ### Přidáno
