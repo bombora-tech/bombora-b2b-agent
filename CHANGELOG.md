@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.30.0] - 2026-12-02
+
+### Přidáno
+- Detail objednávky (všechny objednávky): výběr „Způsob platby“ ve sloupci Obecné. Synchronizuje se do nativního pole WooCommerce (Fakturace → Způsob platby) a ukládá se tlačítkem „Aktualizovat“. Mění se jen e-shop (Eurofaktura ani Messenger ne); změna se zapíše do poznámky objednávky.
+- Je-li u objednávky lihovin už objednaný Messenger, karta upozorní a při změně dobírka ↔ bez dobírky se zapíše poznámka, že je potřeba „Zadat přepravu znovu“.
+
 ## [1.29.0] - 2026-12-01
 
 ### Přidáno
