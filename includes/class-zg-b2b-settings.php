@@ -118,6 +118,9 @@ class ZG_B2B_Settings {
 		if ( class_exists( 'ZG_B2B_Free_Shipping' ) ) {
 			$out = array_merge( $out, ZG_B2B_Free_Shipping::sanitize( $in, $old ) );
 		}
+		if ( class_exists( 'ZG_B2B_Stock_Sync' ) ) {
+			$out = array_merge( $out, ZG_B2B_Stock_Sync::sanitize( $in, $old ) );
+		}
 
 		$out['tag_name'] = isset( $in['tag_name'] ) && '' !== trim( $in['tag_name'] ) ? sanitize_text_field( $in['tag_name'] ) : $d['tag_name'];
 
@@ -408,8 +411,20 @@ class ZG_B2B_Settings {
 				</div>
 				</div>
 
+				<div class="zg-adm-panel" data-tab="sklad">
+				<div class="zg-adm-card">
+				<?php ZG_B2B_Stock_Sync::render_settings( $s ); ?>
+				</div>
+				</div>
+
 				<div class="zg-adm-savebar"><?php submit_button( 'Uložit nastavení', 'primary', 'submit', false ); ?><span>Uloží nastavení ze všech záložek.</span></div>
 			</form>
+
+			<div class="zg-adm-panel" data-tab="sklad">
+			<div class="zg-adm-card">
+			<?php ZG_B2B_Stock_Sync::render_tools(); ?>
+			</div>
+			</div>
 
 			<div class="zg-adm-panel" data-tab="nastroje">
 			<div class="zg-adm-card">
@@ -458,6 +473,7 @@ class ZG_B2B_Settings {
 			'doprava'     => 'Doprava zdarma',
 			'eurofaktura' => 'Eurofaktura a doklady',
 			'sv'          => 'S&V STOCK',
+			'sklad'       => 'Sklad',
 			'nastroje'    => 'Nástroje',
 		);
 	}
@@ -488,6 +504,7 @@ class ZG_B2B_Settings {
 			array( 'eurofaktura', 'Doklady v Můj účet', self::badge( ZG_B2B_EF_Connector::enabled() && $ef_plug, 'Zapnuto', ZG_B2B_EF_Connector::enabled() ? 'Plugin Eurofaktura nepřipojen' : 'Vypnuto', ZG_B2B_EF_Connector::enabled() ), 'Faktury a opravné doklady z pluginu Eurofaktura.cz', null ),
 			array( 'doprava', 'Doprava zdarma', self::badge( ZG_B2B_Free_Shipping::enabled(), count( ZG_B2B_Free_Shipping::zones() ) . ' zón', 'Vypnuto' ), 'Hranice dopravy zdarma pro každou zónu v Kč i €', null ),
 			array( 'sv', 'S&V STOCK – lihoviny', self::badge( ZG_B2B_SV_Stock::enabled() ), 'Rozdělení objednávky, faktura pro S&V, faktura S&V zákazníkovi', null ),
+			array( 'sklad', 'Sklad z Eurofaktury', self::badge( ZG_B2B_Stock_Sync::enabled() ), 'Lihoviny jen ze skladu lihovin (DS Kladno), ostatní z hlavního skladu', null ),
 		);
 		echo '<div class="zg-adm-grid">';
 		foreach ( $cards as $c ) {
