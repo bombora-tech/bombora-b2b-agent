@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.32.0] - 2026-12-03
+
+### Změněno
+- Sklad z Eurofaktury: výběr skladů zaškrtávátky ze seznamu skladů, které vrací Eurofaktura (+ ruční doplnění kódu). Zvlášť „Sklady lihovin“ a „Sklady ostatního zboží“; více vybraných skladů se sčítá. Nezaškrtnuté sklady (např. VINISTO) se úplně ignorují. Sklad může být jen v jedné skupině (lihoviny mají přednost).
+- Dříve uložené kódy (text) se převezmou automaticky.
+- Náhled: u každého skladu Eurofaktury je uvedeno, zda se použije (lihoviny / ostatní) nebo ignoruje; sloupec „Jiné sklady“ odstraněn.
+
 ## [1.31.1] - 2026-12-03
 
 ### Opraveno
