@@ -106,25 +106,66 @@ class ZG_B2B_Stock_Sync {
 		return (float) str_replace( array( ' ', ',' ), array( '', '.' ), (string) $v );
 	}
 
-	/** Hodnota klíče záznamu (case-insensitive, první z možných názvů). */
+	/** Klíč bez prefixů XML→JSON převodu (@productCode, _productCode) v malých písmenech. */
+	private static function norm( $k ) {
+		return strtolower( ltrim( (string) $k, '@_-$' ) );
+	}
+
+	/** Záznam zploštěný: atributy z „@attributes“ / „attributes“ vytaženy na první úroveň. */
+	private static function flat( array $row ) {
+		$out = array();
+		foreach ( $row as $k => $v ) {
+			if ( is_array( $v ) && in_array( self::norm( $k ), array( 'attributes', 'attr' ), true ) ) {
+				foreach ( $v as $ak => $av ) {
+					if ( is_scalar( $av ) ) {
+						$out[ self::norm( $ak ) ] = $av;
+					}
+				}
+			} elseif ( is_scalar( $v ) ) {
+				$out[ self::norm( $k ) ] = $v;
+			}
+		}
+		return $out;
+	}
+
+	/** Hodnota klíče záznamu (bez ohledu na velikost písmen a prefixy, první z možných názvů). */
 	private static function field( array $row, array $keys ) {
-		$lower = array_change_key_case( $row, CASE_LOWER );
+		$flat = self::flat( $row );
 		foreach ( $keys as $k ) {
 			$k = strtolower( $k );
-			if ( isset( $lower[ $k ] ) && is_scalar( $lower[ $k ] ) && '' !== (string) $lower[ $k ] ) {
-				return $lower[ $k ];
+			if ( isset( $flat[ $k ] ) && '' !== (string) $flat[ $k ] ) {
+				return $flat[ $k ];
 			}
 		}
 		return null;
+	}
+
+	/** Všechny záznamy s kódem artiklu kdekoli v odpovědi (list, jediný objekt, XML atributy). */
+	private static function collect( $data, array &$out ) {
+		if ( ! is_array( $data ) ) {
+			return;
+		}
+		if ( null !== self::field( $data, array( 'productCode' ) ) ) {
+			$out[] = $data;
+			return;
+		}
+		foreach ( $data as $v ) {
+			self::collect( $v, $out );
+		}
 	}
 
 	private static function rows( $res ) {
 		if ( is_wp_error( $res ) ) {
 			return $res;
 		}
-		$list = ZG_B2B_EF_Client::find_list( $res );
-		if ( ! $list && is_array( $res ) && null !== self::field( $res, array( 'productCode' ) ) ) {
-			$list = array( $res ); // jediný záznam bez obalu
+		$list = array();
+		self::collect( $res, $list );
+		if ( ! $list ) {
+			$raw = (string) wp_json_encode( $res );
+			self::log( 'Odpověď bez artiklů (productCode): ' . ( strlen( $raw ) > 1500 ? substr( $raw, 0, 1500 ) . '…' : $raw ), 'warning' );
+			update_option( 'zg_b2b_stk_raw', substr( $raw, 0, 3000 ), false );
+		} else {
+			delete_option( 'zg_b2b_stk_raw' );
 		}
 		return $list;
 	}
@@ -148,9 +189,7 @@ class ZG_B2B_Stock_Sync {
 				$known[ (string) $code ] = (string) self::field( $r, array( 'productDescription', 'description', 'name' ) );
 			}
 		}
-		if ( ! $known ) {
-			return new WP_Error( 'zg_stk_empty', 'Eurofaktura nevrátila žádné skladové artikly – nic se nemění.' );
-		}
+		$full = (bool) $known; // seznam všech skladových artiklů (i s nulou) k dispozici
 
 		// 2) Stav po skladech (nenulové).
 		$type = 'onstock' === zg_b2b_opt( 'stk_qty_type' ) ? 'perWarehouse' : 'perWarehouseAvailableStock';
@@ -175,9 +214,15 @@ class ZG_B2B_Stock_Sync {
 				$known[ $code ] = (string) self::field( $r, array( 'productDescription', 'description', 'name' ) );
 			}
 		}
+		if ( ! $known ) {
+			return new WP_Error( 'zg_stk_empty', 'Eurofaktura nevrátila žádné skladové artikly – nic se nemění. Odpověď API je níže / v logu zg-b2b-sklad.' );
+		}
+		if ( ! $full ) {
+			self::log( 'Souhrnný seznam artiklů je prázdný – synchronizují se jen artikly se zásobou alespoň v jednom skladu.', 'warning' );
+		}
 		ksort( $wh );
 		update_option( 'zg_b2b_stk_warehouses', array_keys( $wh ), false );
-		return array( 'known' => $known, 'qty' => $qty, 'warehouses' => $wh, 'type' => $type );
+		return array( 'known' => $known, 'qty' => $qty, 'warehouses' => $wh, 'type' => $type, 'full' => $full );
 	}
 
 	/* ---------------------------------------------------------------------
@@ -585,6 +630,10 @@ class ZG_B2B_Stock_Sync {
 		delete_transient( self::PREVIEW );
 		if ( is_wp_error( $preview ) || isset( $preview['error'] ) ) {
 			echo '<div class="notice notice-error inline"><p>' . esc_html( is_wp_error( $preview ) ? $preview->get_error_message() : $preview['error'] ) . '</p></div>';
+			$raw = get_option( 'zg_b2b_stk_raw' );
+			if ( $raw ) {
+				echo '<p>Odpověď API (zkráceno):</p><pre style="max-height:300px;overflow:auto;background:#1d2327;color:#f0f0f1;padding:12px;white-space:pre-wrap">' . esc_html( $raw ) . '</pre>';
+			}
 			return;
 		}
 		$w = $preview['whs'];

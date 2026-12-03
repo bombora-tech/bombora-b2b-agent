@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.31.1] - 2026-12-03
+
+### Opraveno
+- Sklad z Eurofaktury: odpověď `WarehouseGetArticleStockQuantity` se čte tolerantně – záznamy `StockQuantityInfo` kdekoli v odpovědi, i jako jediný objekt nebo s XML atributy (`@productCode`, `@attributes`). Dřív mohla skončit chybou „Eurofaktura nevrátila žádné skladové artikly“.
+- Prázdný souhrnný seznam artiklů už synchronizaci nezastaví – použijí se artikly ze stavu po skladech (varování v logu).
+- Když odpověď neobsahuje žádné artikly, uloží se zkrácená surová odpověď do logu `zg-b2b-sklad` a zobrazí se pod chybou v Náhledu.
+
 ## [1.31.0] - 2026-12-03
 
 ### Přidáno
