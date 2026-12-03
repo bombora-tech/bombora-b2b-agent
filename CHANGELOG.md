@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.33.0] - 2026-12-03
+
+### Přidáno
+- Sklad z Eurofaktury – **objednávka nad stav skladu (zboží na cestě)**: synchronizace nastaví u ostatního zboží (Flash Services) „Povolit objednávky do vyprodání“ = Povolit, ale upozornit; u lihovin (DS Kladno) zakázat. Obojí lze přepnout v nastavení.
+- Zákazník vidí upozornění (text CZ/EN v nastavení): dostupnost „Na cestě“ při 0 ks, hláška po přidání do košíku („X ks na cestě…“), u položky v košíku „Skladem N ks, M ks na cestě“, souhrn v košíku a pokladně; v objednávce a e-mailu položka „Na cestě (ks)“.
+- Náhled: sloupec „Nad stav“ a poznámka „povolit / zakázat objednávku nad stav“.
+
 ## [1.32.0] - 2026-12-03
 
 ### Změněno
