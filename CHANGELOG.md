@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.31.0] - 2026-12-03
+
+### Přidáno
+- Modul **Sklad z Eurofaktury (dva sklady)** – nová záložka „Sklad“. Stav se načítá přes Eurofaktura API (`WarehouseGetArticleStockQuantity`) po skladech a každý produkt dostane množství jen ze svého skladu: kategorie lihovin (výchozí = kategorie z modulu S&V) ze skladu lihovin (DS Kladno), vše ostatní z hlavního skladu (Flash Services). Zásoba lihovin ve Flash Services se ignoruje.
+- Párování SKU = kód artiklu; produkty, které Eurofaktura nezná (sady, balíčky), se nemění. Záporný stav = 0.
+- Volba množství: Dostupné (skladem − rezervace, výchozí) / Skladem. Interval 5–60 min (Action Scheduler).
+- Produktům nalezeným v Eurofaktuře se zapne správa skladu (brandy a čača s ručním „Skladem“) – lze vypnout.
+- U produktu / varianty: Zásoby → „Sklad v Eurofaktuře“ (automaticky / sklad lihovin / hlavní sklad / nesynchronizovat).
+- Nástroje: „Náhled (nic nezapíše)“ s tabulkou stavů po skladech a kódy skladů z Eurofaktury, „Synchronizovat nyní“, log `zg-b2b-sklad`.
+- Pojistky: při chybě API, prázdné odpovědi nebo kódu skladu, který Eurofaktura nevrátila, se nic nezapisuje (sortiment se nikdy omylem nevynuluje). Nouzové vypnutí `ZG_B2B_STK_DISABLE`.
+
 ## [1.30.0] - 2026-12-02
 
 ### Přidáno
