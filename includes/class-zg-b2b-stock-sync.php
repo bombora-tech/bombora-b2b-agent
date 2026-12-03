@@ -40,6 +40,7 @@ class ZG_B2B_Stock_Sync {
 			'stk_interval'   => '10',
 			'stk_manage'     => 'yes',
 			'stk_bo_main'    => 'no',
+			'stk_only_instock' => 'yes',
 			'stk_bo_spirits' => 'no',
 			'stk_bo_text'    => 'Zboží je na cestě – objednávku přijmeme. Jakmile bude skladem, dáme vám vědět, kdy ho odešleme.',
 			'stk_bo_text_en' => 'This item is on its way – you can still order it. We will let you know as soon as it is in stock and when we will ship it.',
@@ -59,6 +60,11 @@ class ZG_B2B_Stock_Sync {
 		add_action( self::HOOK, array( __CLASS__, 'cron' ) );
 		add_action( 'init', array( __CLASS__, 'schedule' ), 25 );
 		add_action( 'init', array( __CLASS__, 'migrate' ), 24 );
+
+		// Na webu jen zboží skladem (bez předobjednávek a vyprodaného).
+		add_action( 'pre_get_posts', array( __CLASS__, 'only_instock_query' ), 50 );
+		add_filter( 'woocommerce_is_purchasable', array( __CLASS__, 'only_instock_purchasable' ), 50, 2 );
+		add_filter( 'woocommerce_variation_is_purchasable', array( __CLASS__, 'only_instock_purchasable' ), 50, 2 );
 		add_action( 'admin_post_zg_b2b_stk', array( __CLASS__, 'admin_action' ) );
 
 		// Objednávka nad stav skladu (zboží na cestě) – texty pro zákazníka.
@@ -92,6 +98,10 @@ class ZG_B2B_Stock_Sync {
 	 * která produktům vrátí „Nepovolit objednávky do vyprodání“.
 	 */
 	public static function migrate() {
+		if ( ! get_option( 'zg_b2b_stk_mig_136' ) && function_exists( 'wc_get_product' ) ) {
+			update_option( 'zg_b2b_stk_mig_136', 1, false );
+			self::clear_backorders();
+		}
 		if ( get_option( 'zg_b2b_stk_mig_135' ) ) {
 			return;
 		}
@@ -105,6 +115,69 @@ class ZG_B2B_Stock_Sync {
 				as_enqueue_async_action( self::HOOK, array(), 'zg-b2b' );
 			}
 		}
+	}
+
+	private static function only_instock() {
+		return 'yes' === zg_b2b_opt( 'stk_only_instock' );
+	}
+
+	/** Výpisy, vyhledávání, smyčky Bricks, související produkty… jen se stavem „Skladem“. */
+	public static function only_instock_query( $q ) {
+		if ( is_admin() && ! wp_doing_ajax() ) {
+			return;
+		}
+		if ( ! self::only_instock() || $q->get( 'zg_b2b_all_stock' ) || $q->is_singular() || ! empty( $q->get( 'p' ) ) ) {
+			return;
+		}
+		$pt = (array) $q->get( 'post_type' );
+		$is_products = in_array( 'product', $pt, true ) || $q->is_post_type_archive( 'product' ) || $q->is_tax( get_object_taxonomies( 'product' ) );
+		if ( ! $is_products || in_array( 'product_variation', $pt, true ) ) {
+			return;
+		}
+		$mq   = (array) $q->get( 'meta_query' );
+		$mq[] = array( 'key' => '_stock_status', 'value' => 'instock' );
+		$q->set( 'meta_query', $mq );
+	}
+
+	/** Předobjednávku ani vyprodané zboží nelze vložit do košíku (ani přes přímý odkaz). */
+	public static function only_instock_purchasable( $ok, $product ) {
+		if ( $ok && self::only_instock() && $product instanceof WC_Product && ! $product->is_type( 'variable' ) && 'instock' !== $product->get_stock_status() ) {
+			return false;
+		}
+		return $ok;
+	}
+
+	/**
+	 * Zrušit předobjednávky: všem produktům a variantám vypnout „objednávky do vyprodání“;
+	 * produkty bez správy skladu se stavem „Na objednávku“ → „Není skladem“.
+	 *
+	 * @return int Počet upravených produktů.
+	 */
+	public static function clear_backorders() {
+		global $wpdb;
+		$ids = $wpdb->get_col( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			"SELECT DISTINCT p.ID FROM {$wpdb->posts} p
+			 JOIN {$wpdb->postmeta} m ON m.post_id = p.ID
+			 WHERE p.post_type IN ('product','product_variation') AND p.post_status NOT IN ('trash','auto-draft')
+			   AND ( ( m.meta_key = '_backorders' AND m.meta_value <> 'no' ) OR ( m.meta_key = '_stock_status' AND m.meta_value = 'onbackorder' ) )"
+		);
+		$n = 0;
+		foreach ( $ids as $id ) {
+			$p = wc_get_product( (int) $id );
+			if ( ! $p || $p->is_type( 'variable' ) ) {
+				continue;
+			}
+			$p->set_backorders( 'no' );
+			if ( ! $p->managing_stock() && 'onbackorder' === $p->get_stock_status() ) {
+				$p->set_stock_status( 'outofstock' );
+			}
+			$p->save();
+			++$n;
+		}
+		if ( $n ) {
+			self::log( 'Zrušeny předobjednávky: ' . $n . ' produktů/variant.' );
+		}
+		return $n;
 	}
 
 	public static function schedule() {
@@ -747,6 +820,7 @@ class ZG_B2B_Stock_Sync {
 		foreach ( array( 'stk_bo_main', 'stk_bo_spirits' ) as $k ) {
 			$out[ $k ] = isset( $in['stk_categories_present'] ) ? ( empty( $in[ $k ] ) ? 'no' : 'yes' ) : ( isset( $old[ $k ] ) ? $old[ $k ] : $d[ $k ] );
 		}
+		$out['stk_only_instock'] = isset( $in['stk_categories_present'] ) ? ( empty( $in['stk_only_instock'] ) ? 'no' : 'yes' ) : ( isset( $old['stk_only_instock'] ) ? $old['stk_only_instock'] : $d['stk_only_instock'] );
 		$out['stk_show_qty'] = isset( $in['stk_categories_present'] ) ? ( empty( $in['stk_show_qty'] ) ? 'no' : 'yes' ) : ( isset( $old['stk_show_qty'] ) ? $old['stk_show_qty'] : $d['stk_show_qty'] );
 		foreach ( array( 'stk_qty_text', 'stk_qty_text_en' ) as $k ) {
 			$v         = isset( $in[ $k ] ) ? sanitize_text_field( $in[ $k ] ) : '';
@@ -839,6 +913,10 @@ class ZG_B2B_Stock_Sync {
 			<tr><th scope="row">Interval</th><td><select name="zg_b2b_settings[stk_interval]">
 				<?php foreach ( array( 5, 10, 15, 30, 60 ) as $m ) : ?><option value="<?php echo (int) $m; ?>" <?php selected( (string) $m, (string) $s['stk_interval'] ); ?>><?php echo (int) $m; ?> min</option><?php endforeach; ?>
 			</select></td></tr>
+			<tr><th scope="row">Na webu jen zboží skladem</th><td>
+				<label><input type="checkbox" name="zg_b2b_settings[stk_only_instock]" value="1" <?php checked( 'yes', $s['stk_only_instock'] ); ?>> Ve výpisech, vyhledávání a smyčkách zobrazovat jen produkty se stavem „Skladem“ (předobjednávky a vyprodané zboží se skryjí a nejdou koupit)</label>
+				<p class="description">Platí pro celý sortiment, nejen pro zboží z Eurofaktury. Detail produktu přes přímý odkaz zůstane dostupný, ale bez možnosti nákupu.</p>
+			</td></tr>
 			<tr><th scope="row">Zobrazení množství</th><td>
 				<label><input type="checkbox" name="zg_b2b_settings[stk_show_qty]" value="1" <?php checked( 'yes', $s['stk_show_qty'] ); ?>> Ostatní zboží (Flash Services): ukazovat skutečné množství skladem</label>
 				<p><label>CZ <input type="text" name="zg_b2b_settings[stk_qty_text]" value="<?php echo esc_attr( $s['stk_qty_text'] ); ?>" style="width:180px"></label>
@@ -870,6 +948,7 @@ class ZG_B2B_Stock_Sync {
 		<p>
 			<a class="button" href="<?php echo esc_url( $url( 'preview' ) ); ?>">Náhled (nic nezapíše)</a>
 			<a class="button button-primary" href="<?php echo esc_url( $url( 'sync' ) ); ?>" onclick="return confirm('Zapsat stav skladu z Eurofaktury do e-shopu?')">Synchronizovat nyní</a>
+			<a class="button" href="<?php echo esc_url( $url( 'clearbo' ) ); ?>" onclick="return confirm('Všem produktům vypnout předobjednávky (objednávky do vyprodání)?')">Zrušit všechny předobjednávky</a>
 			<a class="button-link" href="<?php echo esc_url( admin_url( 'admin.php?page=wc-status&tab=logs&source=' . self::LOG ) ); ?>">Log</a>
 		</p>
 		<p class="description">Náhled načte stav z Eurofaktury a ukáže, co by se u každého produktu zapsalo – vč. kódů skladů, které Eurofaktura vrací. Funguje i s vypnutým modulem (po vyplnění kódů skladů a uložení).</p>
@@ -878,6 +957,10 @@ class ZG_B2B_Stock_Sync {
 			return;
 		}
 		delete_transient( self::PREVIEW );
+		if ( is_array( $preview ) && isset( $preview['info'] ) ) {
+			echo '<div class="notice notice-success inline"><p>' . esc_html( $preview['info'] ) . '</p></div>';
+			return;
+		}
 		if ( is_wp_error( $preview ) || isset( $preview['error'] ) ) {
 			echo '<div class="notice notice-error inline"><p>' . esc_html( is_wp_error( $preview ) ? $preview->get_error_message() : $preview['error'] ) . '</p></div>';
 			$raw = get_option( 'zg_b2b_stk_raw' );
@@ -928,6 +1011,12 @@ class ZG_B2B_Stock_Sync {
 			wp_die( 'Nedostatečná oprávnění.' );
 		}
 		$do = isset( $_GET['do'] ) ? sanitize_key( $_GET['do'] ) : 'preview';
+		if ( 'clearbo' === $do ) {
+			$n = self::clear_backorders();
+			set_transient( self::PREVIEW, array( 'info' => 'Hotovo: předobjednávky zrušeny u ' . (int) $n . ' produktů/variant.' ), 10 * MINUTE_IN_SECONDS );
+			wp_safe_redirect( admin_url( 'admin.php?page=zg-b2b#sklad' ) );
+			exit;
+		}
 		if ( ! ZG_B2B_EF_Client::configured() ) {
 			$res = new WP_Error( 'zg_stk_cfg', 'Chybí údaje Eurofaktura API.' );
 		} else {

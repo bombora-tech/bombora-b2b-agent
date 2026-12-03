@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.36.0] - 2026-12-03
+
+### Přidáno
+- **Na webu jen zboží skladem** (záložka Sklad, výchozí zapnuto): výpisy, kategorie, vyhledávání, smyčky Bricks a související produkty zobrazují jen produkty se stavem „Skladem“; předobjednávky („Na objednávku“) a vyprodané zboží se skryjí a nejdou vložit do košíku. Platí pro celý sortiment, nejen pro zboží z Eurofaktury.
+- Jednorázově po aktualizaci + tlačítko „Zrušit všechny předobjednávky“: všem produktům a variantám vypne „objednávky do vyprodání“, produkty bez správy skladu se stavem „Na objednávku“ přepne na „Není skladem“.
+
 ## [1.35.0] - 2026-12-03
 
 ### Změněno
