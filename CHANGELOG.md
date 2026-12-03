@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.34.0] - 2026-12-03
+
+### Přidáno
+- Sklad z Eurofaktury: u zboží z Flash Services se zobrazuje skutečné množství skladem („Skladem 30 ks“ / „In stock: 30 pcs“, text v nastavení, `%d` = počet). Při 0 ks „Na cestě“.
+- Zboží z Flash Services s povolenou objednávkou nad stav je vždy objednatelné (`woocommerce_product_is_in_stock`, priorita 999) – přebije i pravidlo „méně než celý karton = není skladem“. Lihoviny se nemění.
+
 ## [1.33.0] - 2026-12-03
 
 ### Přidáno

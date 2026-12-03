@@ -44,6 +44,9 @@ class ZG_B2B_Stock_Sync {
 			'stk_bo_text'    => 'Zboží je na cestě – objednávku přijmeme. Jakmile bude skladem, dáme vám vědět, kdy ho odešleme.',
 			'stk_bo_text_en' => 'This item is on its way – you can still order it. We will let you know as soon as it is in stock and when we will ship it.',
 			'stk_bo_label'    => 'Na cestě',
+			'stk_show_qty'    => 'yes',
+			'stk_qty_text'    => 'Skladem %d ks',
+			'stk_qty_text_en' => 'In stock: %d pcs',
 			'stk_bo_label_en' => 'On its way',
 		);
 	}
@@ -58,7 +61,8 @@ class ZG_B2B_Stock_Sync {
 		add_action( 'admin_post_zg_b2b_stk', array( __CLASS__, 'admin_action' ) );
 
 		// Objednávka nad stav skladu (zboží na cestě) – texty pro zákazníka.
-		add_filter( 'woocommerce_get_availability_text', array( __CLASS__, 'availability_text' ), 20, 2 );
+		add_filter( 'woocommerce_get_availability_text', array( __CLASS__, 'availability_text' ), 99, 2 );
+		add_filter( 'woocommerce_product_is_in_stock', array( __CLASS__, 'main_in_stock' ), 999, 2 );
 		add_filter( 'woocommerce_cart_item_backorder_notification', array( __CLASS__, 'cart_item_notice' ), 20, 2 );
 		add_filter( 'woocommerce_backordered_item_meta_name', array( __CLASS__, 'order_meta_name' ), 20 );
 		add_action( 'woocommerce_add_to_cart', array( __CLASS__, 'add_to_cart_notice' ), 20, 4 );
@@ -529,11 +533,46 @@ class ZG_B2B_Stock_Sync {
 		return 'yes' === zg_b2b_opt( 'stk_module' ) && $product instanceof WC_Product && $product->managing_stock() && $product->backorders_allowed();
 	}
 
+	/** Zdroj skladu produktu (spirits | main | none) – s mezipamětí pro jeden požadavek. */
+	private static function src_of( $product ) {
+		static $cache = array();
+		$id = $product->get_id();
+		if ( ! isset( $cache[ $id ] ) ) {
+			$orig         = zg_b2b_original_id( $id, $product->is_type( 'variation' ) ? 'product_variation' : 'product' );
+			$parent       = $product->get_parent_id() ? zg_b2b_original_id( $product->get_parent_id(), 'product' ) : 0;
+			$cache[ $id ] = self::source( $orig, $parent );
+		}
+		return $cache[ $id ];
+	}
+
+	/** Zboží hlavního skladu (Flash Services) se synchronizovaným stavem. */
+	private static function is_main_synced( $product ) {
+		return 'yes' === zg_b2b_opt( 'stk_module' ) && $product instanceof WC_Product && $product->managing_stock() && 'main' === self::src_of( $product );
+	}
+
 	public static function availability_text( $text, $product ) {
 		if ( self::on_the_way( $product ) && $product->is_on_backorder( 1 ) ) {
 			return self::txt( 'stk_bo_label' );
 		}
+		// Zboží z Flash Services: skutečné množství skladem („Skladem 30 ks“).
+		if ( 'yes' === zg_b2b_opt( 'stk_show_qty' ) && self::is_main_synced( $product ) ) {
+			$qty = (int) $product->get_stock_quantity();
+			if ( $qty > 0 ) {
+				return sprintf( self::txt( 'stk_qty_text' ), $qty );
+			}
+		}
 		return $text;
+	}
+
+	/**
+	 * Zboží z Flash Services s povolenou objednávkou nad stav je vždy objednatelné –
+	 * přebije i pravidla typu „méně než celý karton = není skladem“.
+	 */
+	public static function main_in_stock( $in_stock, $product ) {
+		if ( ! $in_stock && 'yes' === zg_b2b_opt( 'stk_bo_main' ) && self::is_main_synced( $product ) && $product->backorders_allowed() ) {
+			return true;
+		}
+		return $in_stock;
 	}
 
 	/** Kolik kusů položky košíku není skladem. */
@@ -686,6 +725,11 @@ class ZG_B2B_Stock_Sync {
 		foreach ( array( 'stk_bo_main', 'stk_bo_spirits' ) as $k ) {
 			$out[ $k ] = isset( $in['stk_categories_present'] ) ? ( empty( $in[ $k ] ) ? 'no' : 'yes' ) : ( isset( $old[ $k ] ) ? $old[ $k ] : $d[ $k ] );
 		}
+		$out['stk_show_qty'] = isset( $in['stk_categories_present'] ) ? ( empty( $in['stk_show_qty'] ) ? 'no' : 'yes' ) : ( isset( $old['stk_show_qty'] ) ? $old['stk_show_qty'] : $d['stk_show_qty'] );
+		foreach ( array( 'stk_qty_text', 'stk_qty_text_en' ) as $k ) {
+			$v         = isset( $in[ $k ] ) ? sanitize_text_field( $in[ $k ] ) : '';
+			$out[ $k ] = false !== strpos( $v, '%d' ) ? $v : ( isset( $old[ $k ] ) ? $old[ $k ] : $d[ $k ] );
+		}
 		foreach ( array( 'stk_bo_text', 'stk_bo_text_en', 'stk_bo_label', 'stk_bo_label_en' ) as $k ) {
 			$out[ $k ] = isset( $in[ $k ] ) && '' !== trim( $in[ $k ] ) ? sanitize_text_field( $in[ $k ] ) : ( isset( $old[ $k ] ) ? $old[ $k ] : $d[ $k ] );
 		}
@@ -773,6 +817,12 @@ class ZG_B2B_Stock_Sync {
 			<tr><th scope="row">Interval</th><td><select name="zg_b2b_settings[stk_interval]">
 				<?php foreach ( array( 5, 10, 15, 30, 60 ) as $m ) : ?><option value="<?php echo (int) $m; ?>" <?php selected( (string) $m, (string) $s['stk_interval'] ); ?>><?php echo (int) $m; ?> min</option><?php endforeach; ?>
 			</select></td></tr>
+			<tr><th scope="row">Zobrazení množství</th><td>
+				<label><input type="checkbox" name="zg_b2b_settings[stk_show_qty]" value="1" <?php checked( 'yes', $s['stk_show_qty'] ); ?>> Ostatní zboží (Flash Services): ukazovat skutečné množství skladem</label>
+				<p><label>CZ <input type="text" name="zg_b2b_settings[stk_qty_text]" value="<?php echo esc_attr( $s['stk_qty_text'] ); ?>" style="width:180px"></label>
+				&nbsp; <label>EN <input type="text" name="zg_b2b_settings[stk_qty_text_en]" value="<?php echo esc_attr( $s['stk_qty_text_en'] ); ?>" style="width:180px"></label></p>
+				<p class="description"><code>%d</code> = počet kusů. Při 0 ks se ukáže text „Dostupnost při 0 ks“ níže. Zboží z Flash Services s povolenou objednávkou nad stav je vždy objednatelné, i když je skladem méně než celý karton.</p>
+			</td></tr>
 			<tr><th scope="row">Objednávka nad stav skladu</th><td>
 				<label><input type="checkbox" name="zg_b2b_settings[stk_bo_main]" value="1" <?php checked( 'yes', $s['stk_bo_main'] ); ?>> Ostatní zboží (Flash Services): povolit objednat i víc, než je skladem – chybějící kusy jsou „na cestě“</label><br>
 				<label><input type="checkbox" name="zg_b2b_settings[stk_bo_spirits]" value="1" <?php checked( 'yes', $s['stk_bo_spirits'] ); ?>> Lihoviny (DS Kladno): povolit objednat víc, než je skladem</label>
