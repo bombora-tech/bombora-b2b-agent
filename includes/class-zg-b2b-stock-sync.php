@@ -33,8 +33,8 @@ class ZG_B2B_Stock_Sync {
 	public static function defaults() {
 		return array(
 			'stk_module'     => 'no',
-			'stk_wh_spirits' => '',
-			'stk_wh_main'    => '',
+			'stk_wh_spirits' => array(),
+			'stk_wh_main'    => array(),
 			'stk_categories' => array(),
 			'stk_qty_type'   => 'available',
 			'stk_interval'   => '10',
@@ -280,10 +280,25 @@ class ZG_B2B_Stock_Sync {
 		return array_map( 'intval', (array) zg_b2b_opt( 'sv_categories' ) );
 	}
 
-	/** Kód skladu lihovin; prázdné → sklad S&V z modulu S&V STOCK. */
-	public static function wh_spirits() {
-		$w = trim( (string) zg_b2b_opt( 'stk_wh_spirits' ) );
-		return '' !== $w ? $w : trim( (string) zg_b2b_opt( 'sv_ef_wh_value' ) );
+	/** Seznam kódů skladů z nastavení (pole, nebo starší text oddělený čárkou). */
+	private static function codes( $v ) {
+		$list = is_array( $v ) ? $v : explode( ',', (string) $v );
+		return array_values( array_unique( array_filter( array_map( 'trim', array_map( 'strval', $list ) ), 'strlen' ) ) );
+	}
+
+	/** Sklady lihovin; nevyplněno → sklad S&V z modulu S&V STOCK. */
+	public static function whs_spirits() {
+		$w = self::codes( zg_b2b_opt( 'stk_wh_spirits' ) );
+		return $w ? $w : self::codes( zg_b2b_opt( 'sv_ef_wh_value' ) );
+	}
+
+	/** Sklady hlavního sortimentu (bez skladů lihovin). */
+	public static function whs_main() {
+		return array_values( array_diff( self::codes( zg_b2b_opt( 'stk_wh_main' ) ), self::whs_spirits() ) );
+	}
+
+	private static function label( array $codes, $fallback ) {
+		return $codes ? implode( ' + ', $codes ) : $fallback;
 	}
 
 	/** spirits | main | none */
@@ -310,9 +325,9 @@ class ZG_B2B_Stock_Sync {
 		if ( ! $dry && get_transient( 'zg_b2b_stk_running' ) ) {
 			return new WP_Error( 'zg_stk_busy', 'Synchronizace skladu už běží.' );
 		}
-		$whs = array( 'spirits' => self::wh_spirits(), 'main' => trim( (string) zg_b2b_opt( 'stk_wh_main' ) ) );
-		if ( ! $dry && ( '' === $whs['spirits'] || '' === $whs['main'] ) ) {
-			return self::finish( $dry, new WP_Error( 'zg_stk_cfg', 'Vyplňte kód skladu lihovin i hlavního skladu (Bombora → B2B Agent → Sklad).' ) );
+		$whs = array( 'spirits' => self::whs_spirits(), 'main' => self::whs_main() );
+		if ( ! $dry && ( ! $whs['spirits'] || ! $whs['main'] ) ) {
+			return self::finish( $dry, new WP_Error( 'zg_stk_cfg', 'Vyberte sklad lihovin i sklad pro ostatní zboží (Bombora → B2B Agent → Sklad).' ) );
 		}
 		if ( ! $dry ) {
 			set_transient( 'zg_b2b_stk_running', 1, 5 * MINUTE_IN_SECONDS );
@@ -325,9 +340,12 @@ class ZG_B2B_Stock_Sync {
 
 		// Neznámý kód skladu (překlep) → produkty toho skladu nechat být, ne vynulovat.
 		$valid = array();
-		foreach ( $whs as $k => $w ) {
-			$valid[ $k ] = '' !== $w && isset( $data['warehouses'][ $w ] );
+		foreach ( $whs as $k => $list ) {
+			$valid[ $k ] = (bool) array_intersect( $list, array_keys( $data['warehouses'] ) );
 		}
+		$sum = function ( array $q, array $list ) {
+			return array_sum( array_intersect_key( $q, array_flip( $list ) ) );
+		};
 
 		$rows    = array();
 		$changed = 0;
@@ -351,9 +369,8 @@ class ZG_B2B_Stock_Sync {
 				'sku'     => $p['sku'],
 				'name'    => $product->get_name(),
 				'src'     => $src,
-				'spirits' => isset( $q[ $whs['spirits'] ] ) ? $q[ $whs['spirits'] ] : 0,
-				'main'    => isset( $q[ $whs['main'] ] ) ? $q[ $whs['main'] ] : 0,
-				'other'   => array_sum( array_diff_key( $q, array_flip( $whs ) ) ),
+				'spirits' => $sum( $q, $whs['spirits'] ),
+				'main'    => $sum( $q, $whs['main'] ),
 				'old'     => $product->managing_stock() ? (float) $product->get_stock_quantity() : null,
 				'new'     => null,
 				'note'    => '',
@@ -364,7 +381,7 @@ class ZG_B2B_Stock_Sync {
 				continue;
 			}
 			if ( ! $valid[ $src ] ) {
-				$row['note'] = '' === $whs[ $src ] ? 'nevyplněný kód skladu – beze změny' : 'sklad „' . $whs[ $src ] . '“ v odpovědi Eurofaktury není – beze změny';
+				$row['note'] = ! $whs[ $src ] ? 'nevybraný sklad – beze změny' : 'sklad „' . implode( ', ', $whs[ $src ] ) . '“ v odpovědi Eurofaktury není – beze změny';
 				$rows[]      = $row;
 				++$skipped;
 				continue;
@@ -414,7 +431,7 @@ class ZG_B2B_Stock_Sync {
 			$log = array();
 			foreach ( $rows as $r ) {
 				if ( 'změna' === $r['note'] || 'zapnout správu skladu' === $r['note'] ) {
-					$log[] = $r['sku'] . ' ' . ( null === $r['old'] ? '–' : $r['old'] ) . '→' . $r['new'] . ' (' . ( 'spirits' === $r['src'] ? $whs['spirits'] : $whs['main'] ) . ')';
+					$log[] = $r['sku'] . ' ' . ( null === $r['old'] ? '–' : $r['old'] ) . '→' . $r['new'] . ' (' . implode( '+', $whs[ $r['src'] ] ) . ')';
 				}
 			}
 			self::log( 'Synchronizace: ' . count( $rows ) . ' produktů, změněno ' . $changed . ( $skipped ? ', přeskočeno ' . $skipped : '' ) . ( $log ? ' – ' . implode( '; ', $log ) : '' ) );
@@ -451,8 +468,8 @@ class ZG_B2B_Stock_Sync {
 	private static function choices() {
 		return array(
 			''        => 'Automaticky (podle kategorie)',
-			'spirits' => 'Sklad lihovin (' . ( self::wh_spirits() ? self::wh_spirits() : 'DS Kladno' ) . ')',
-			'main'    => 'Hlavní sklad (' . ( zg_b2b_opt( 'stk_wh_main' ) ? zg_b2b_opt( 'stk_wh_main' ) : 'Flash Services' ) . ')',
+			'spirits' => 'Sklad lihovin (' . self::label( self::whs_spirits(), 'DS Kladno' ) . ')',
+			'main'    => 'Hlavní sklad (' . self::label( self::whs_main(), 'Flash Services' ) . ')',
 			'none'    => 'Nesynchronizovat',
 		);
 	}
@@ -518,8 +535,18 @@ class ZG_B2B_Stock_Sync {
 			$out['stk_categories'] = array_values( array_unique( array_map( function ( $c ) { return zg_b2b_original_id( $c, 'product_cat' ); }, $cats ) ) );
 		}
 		foreach ( array( 'stk_wh_spirits', 'stk_wh_main' ) as $k ) {
-			$out[ $k ] = isset( $in[ $k ] ) ? trim( sanitize_text_field( $in[ $k ] ) ) : ( isset( $old[ $k ] ) ? $old[ $k ] : $d[ $k ] );
+			if ( empty( $in['stk_categories_present'] ) ) {
+				$out[ $k ] = self::codes( isset( $old[ $k ] ) ? $old[ $k ] : $d[ $k ] );
+				continue;
+			}
+			$list = isset( $in[ $k ] ) ? (array) $in[ $k ] : array();
+			if ( ! empty( $in[ $k . '_add' ] ) ) {
+				$list = array_merge( $list, explode( ',', (string) $in[ $k . '_add' ] ) );
+			}
+			$out[ $k ] = self::codes( array_map( 'sanitize_text_field', $list ) );
 		}
+		// Sklad patří jen do jedné skupiny – lihoviny mají přednost.
+		$out['stk_wh_main'] = array_values( array_diff( $out['stk_wh_main'], $out['stk_wh_spirits'] ) );
 		$out['stk_qty_type'] = isset( $in['stk_qty_type'] ) && 'onstock' === $in['stk_qty_type'] ? 'onstock' : 'available';
 		$out['stk_interval'] = isset( $in['stk_interval'] ) && in_array( (int) $in['stk_interval'], array( 5, 10, 15, 30, 60 ), true ) ? (string) (int) $in['stk_interval'] : $d['stk_interval'];
 		$out['stk_manage']   = isset( $in['stk_categories_present'] ) ? ( empty( $in['stk_manage'] ) ? 'no' : 'yes' ) : ( isset( $old['stk_manage'] ) ? $old['stk_manage'] : $d['stk_manage'] );
@@ -543,12 +570,15 @@ class ZG_B2B_Stock_Sync {
 		}
 	}
 
-	private static function wh_input( $key, $value, $ph ) {
-		$known = (array) get_option( 'zg_b2b_stk_warehouses', array() );
-		$html  = '<input class="regular-text" style="max-width:240px" type="text" name="zg_b2b_settings[' . esc_attr( $key ) . ']" value="' . esc_attr( $value ) . '" placeholder="' . esc_attr( $ph ) . '" list="zg-stk-wh" autocomplete="off">';
-		if ( $known && '' !== $value && ! in_array( $value, $known, true ) ) {
-			$html .= ' <span style="color:#b32d2e">● Tento kód Eurofaktura nevrátila – zkontrolujte ho.</span>';
+	/** Zaškrtávací seznam skladů z Eurofaktury + ruční doplnění kódu. */
+	private static function wh_checks( $key, array $selected, array $known ) {
+		$all  = array_values( array_unique( array_merge( $known, $selected ) ) );
+		$html = '';
+		foreach ( $all as $w ) {
+			$html .= '<label style="display:inline-block;margin:2px 18px 2px 0"><input type="checkbox" name="zg_b2b_settings[' . esc_attr( $key ) . '][]" value="' . esc_attr( $w ) . '" ' . checked( in_array( $w, $selected, true ), true, false ) . '> <code>' . esc_html( $w ) . '</code>'
+				. ( $known && ! in_array( $w, $known, true ) ? ' <span style="color:#b32d2e">(Eurofaktura ho nevrátila)</span>' : '' ) . '</label>';
 		}
+		$html .= '<br><input class="regular-text" style="max-width:240px;margin-top:6px" type="text" name="zg_b2b_settings[' . esc_attr( $key ) . '_add]" value="" placeholder="' . esc_attr( $all ? 'jiný kód skladu (nepovinné)' : 'kód skladu, např. DS KLADNO' ) . '" autocomplete="off">';
 		return $html;
 	}
 
@@ -584,14 +614,13 @@ class ZG_B2B_Stock_Sync {
 		<h2 id="zg-stk">Modul: Sklad z Eurofaktury (dva sklady)</h2>
 		<p>Stav skladu se načítá z Eurofaktury po skladech a každý produkt dostane množství <strong>jen ze svého skladu</strong>: lihoviny ze skladu lihovin (DS Kladno), ostatní zboží z hlavního skladu (Flash Services). Párování podle SKU = kód artiklu v Eurofaktuře; produkty, které Eurofaktura nezná, se nemění. Nouzové vypnutí: <code>define( 'ZG_B2B_STK_DISABLE', true );</code></p>
 		<p><strong>Důležité:</strong> v pluginu <em>Eurofaktura.cz</em> vypněte jeho synchronizaci skladu – jinak by stav přepisoval součtem / jedním skladem.</p>
-		<datalist id="zg-stk-wh"><?php foreach ( $known as $w ) : ?><option value="<?php echo esc_attr( $w ); ?>"><?php endforeach; ?></datalist>
 		<table class="form-table" role="presentation">
 			<tr><th scope="row">Modul</th><td><label><input type="checkbox" name="zg_b2b_settings[stk_module]" value="1" <?php checked( 'yes', $s['stk_module'] ); ?> <?php disabled( $off ); ?>> Zapnout synchronizaci skladu</label>
 				<p><?php echo wp_kses_post( self::status_html() ); ?></p></td></tr>
-			<tr><th scope="row">Sklad lihovin</th><td><?php echo self::wh_input( 'stk_wh_spirits', (string) $s['stk_wh_spirits'], $sv_wh ? $sv_wh . ' (z modulu S&V)' : 'např. DS Kladno' ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
-				<p class="description">Kód skladu v Eurofaktuře (přesně jak ho vrací API). Prázdné = „Eurofaktura – sklad S&amp;V“ ze záložky S&amp;V STOCK<?php echo $sv_wh ? ' (<code>' . esc_html( $sv_wh ) . '</code>)' : ''; ?>.</p></td></tr>
-			<tr><th scope="row">Hlavní sklad</th><td><?php echo self::wh_input( 'stk_wh_main', (string) $s['stk_wh_main'], 'např. FLASH' ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
-				<p class="description">Sklad pro všechno ostatní zboží (Flash Services). <?php echo $known ? 'Sklady nalezené v Eurofaktuře: <code>' . esc_html( implode( '</code>, <code>', $known ) ) . '</code>' : 'Kódy skladů zjistíte tlačítkem „Náhled“ níže.'; ?></p></td></tr>
+			<tr><th scope="row">Sklady lihovin</th><td><?php echo self::wh_checks( 'stk_wh_spirits', self::codes( $s['stk_wh_spirits'] ), $known ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
+				<p class="description">Odtud se bere stav produktů z kategorií lihovin (DS Kladno). Nic nevybráno = „Eurofaktura – sklad S&amp;V“ ze záložky S&amp;V STOCK<?php echo $sv_wh ? ' (<code>' . esc_html( $sv_wh ) . '</code>)' : ''; ?>.</p></td></tr>
+			<tr><th scope="row">Sklady ostatního zboží</th><td><?php echo self::wh_checks( 'stk_wh_main', self::codes( $s['stk_wh_main'] ), $known ); // phpcs:ignore WordPress.Security.EscapeOutput ?>
+				<p class="description">Odtud se bere stav všeho ostatního zboží (Flash Services). Více vybraných skladů se sčítá. <strong>Nezaškrtnuté sklady (např. VINISTO) se ignorují</strong> – jejich množství se na web nedostane. Seznam skladů se aktualizuje tlačítkem „Náhled“ níže<?php echo $known ? '' : ' (zatím nenačten)'; ?>.</p></td></tr>
 			<tr><th scope="row">Kategorie ze skladu lihovin</th><td>
 				<input type="hidden" name="zg_b2b_settings[stk_categories_present]" value="1">
 				<div style="max-height:220px;overflow:auto;border:1px solid #dcdcde;padding:8px 12px;background:#fff;max-width:520px"><?php self::cat_tree( self::categories() ); ?></div>
@@ -643,13 +672,15 @@ class ZG_B2B_Stock_Sync {
 			. 'Sklady v Eurofaktuře (počet artiklů se zásobou): ';
 		$parts = array();
 		foreach ( $preview['warehouses'] as $code => $n ) {
-			$parts[] = '<code>' . esc_html( $code ) . '</code> ' . (int) $n;
+			$code    = (string) $code;
+			$use     = in_array( $code, (array) $w['spirits'], true ) ? 'lihoviny' : ( in_array( $code, (array) $w['main'], true ) ? 'ostatní' : 'ignoruje se' );
+			$parts[] = '<code>' . esc_html( $code ) . '</code> ' . (int) $n . ' (' . $use . ')';
 		}
 		echo wp_kses_post( $parts ? implode( ', ', $parts ) : '—' ) . '</p></div>';
 		?>
 		<div style="max-height:520px;overflow:auto;margin-top:8px">
 		<table class="widefat striped" style="font-size:12px">
-			<thead><tr><th>SKU</th><th>Produkt</th><th>Zdroj</th><th><?php echo esc_html( $w['spirits'] ); ?></th><th><?php echo esc_html( $w['main'] ); ?></th><th>Jiné sklady</th><th>E-shop nyní</th><th>Nově</th><th></th></tr></thead>
+			<thead><tr><th>SKU</th><th>Produkt</th><th>Zdroj</th><th>Lihoviny<br><?php echo esc_html( implode( ' + ', (array) $w['spirits'] ) ); ?></th><th>Ostatní<br><?php echo esc_html( implode( ' + ', (array) $w['main'] ) ); ?></th><th>E-shop nyní</th><th>Nově</th><th></th></tr></thead>
 			<tbody>
 			<?php foreach ( $preview['rows'] as $r ) : $hl = 'změna' === $r['note'] || 'zapnout správu skladu' === $r['note']; ?>
 				<tr<?php echo $hl ? ' style="background:#fcf9e8"' : ''; ?>>
@@ -658,7 +689,6 @@ class ZG_B2B_Stock_Sync {
 					<td><?php echo esc_html( array( 'spirits' => 'lihoviny', 'main' => 'hlavní', 'none' => '—' )[ $r['src'] ] ); ?></td>
 					<td<?php echo 'spirits' === $r['src'] ? ' style="font-weight:600"' : ''; ?>><?php echo esc_html( wc_format_localized_decimal( $r['spirits'] ) ); ?></td>
 					<td<?php echo 'main' === $r['src'] ? ' style="font-weight:600"' : ''; ?>><?php echo esc_html( wc_format_localized_decimal( $r['main'] ) ); ?></td>
-					<td><?php echo $r['other'] ? esc_html( wc_format_localized_decimal( $r['other'] ) ) : ''; ?></td>
 					<td><?php echo null === $r['old'] ? '<em>bez správy</em>' : esc_html( wc_format_localized_decimal( $r['old'] ) ); ?></td>
 					<td><?php echo null === $r['new'] ? '' : '<strong>' . (int) $r['new'] . '</strong>'; ?></td>
 					<td><?php echo esc_html( $r['note'] ); ?></td>
