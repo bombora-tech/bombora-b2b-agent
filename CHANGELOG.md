@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.35.0] - 2026-12-03
+
+### Změněno
+- Sklad z Eurofaktury: objednávka nad stav (předobjednávka / „na cestě“) je vypnutá i u zboží z Flash Services – na webu se zobrazuje a lze objednat jen zboží skladem, jako dříve. Po aktualizaci se nastavení jednorázově přepne a hned proběhne synchronizace, která produktům vrátí „Nepovolit objednávky do vyprodání“ (zboží s 0 ks = Není skladem). Volbu lze v nastavení znovu zapnout.
+- Zobrazení „Skladem N ks“ u zboží z Flash Services zůstává.
+
 ## [1.34.0] - 2026-12-03
 
 ### Přidáno
