@@ -39,7 +39,7 @@ class ZG_B2B_Stock_Sync {
 			'stk_qty_type'   => 'available',
 			'stk_interval'   => '10',
 			'stk_manage'     => 'yes',
-			'stk_bo_main'    => 'yes',
+			'stk_bo_main'    => 'no',
 			'stk_bo_spirits' => 'no',
 			'stk_bo_text'    => 'Zboží je na cestě – objednávku přijmeme. Jakmile bude skladem, dáme vám vědět, kdy ho odešleme.',
 			'stk_bo_text_en' => 'This item is on its way – you can still order it. We will let you know as soon as it is in stock and when we will ship it.',
@@ -58,6 +58,7 @@ class ZG_B2B_Stock_Sync {
 	public static function init() {
 		add_action( self::HOOK, array( __CLASS__, 'cron' ) );
 		add_action( 'init', array( __CLASS__, 'schedule' ), 25 );
+		add_action( 'init', array( __CLASS__, 'migrate' ), 24 );
 		add_action( 'admin_post_zg_b2b_stk', array( __CLASS__, 'admin_action' ) );
 
 		// Objednávka nad stav skladu (zboží na cestě) – texty pro zákazníka.
@@ -83,6 +84,27 @@ class ZG_B2B_Stock_Sync {
 	private static function interval() {
 		$m = (int) zg_b2b_opt( 'stk_interval' );
 		return in_array( $m, array( 5, 10, 15, 30, 60 ), true ) ? $m * MINUTE_IN_SECONDS : 10 * MINUTE_IN_SECONDS;
+	}
+
+	/**
+	 * 1.35.0: objednávka nad stav (předobjednávka) vypnuta i u Flash Services –
+	 * na webu jen zboží skladem. Jednorázově přepne uložené nastavení a hned spustí synchronizaci,
+	 * která produktům vrátí „Nepovolit objednávky do vyprodání“.
+	 */
+	public static function migrate() {
+		if ( get_option( 'zg_b2b_stk_mig_135' ) ) {
+			return;
+		}
+		update_option( 'zg_b2b_stk_mig_135', 1, false );
+		$s = get_option( 'zg_b2b_settings', array() );
+		if ( is_array( $s ) && isset( $s['stk_bo_main'] ) && 'no' !== $s['stk_bo_main'] ) {
+			$s['stk_bo_main'] = 'no';
+			remove_all_filters( 'sanitize_option_zg_b2b_settings' ); // jen tato jednorázová změna, bez přepočtu celého formuláře
+			update_option( 'zg_b2b_settings', $s );
+			if ( self::enabled() && function_exists( 'as_enqueue_async_action' ) ) {
+				as_enqueue_async_action( self::HOOK, array(), 'zg-b2b' );
+			}
+		}
 	}
 
 	public static function schedule() {
