@@ -942,7 +942,7 @@ class ZG_B2B_SV_Stock {
 			'methodOfPayment'  => 'BankTransfer',
 			'paymentDueDate'   => gmdate( 'Y-m-d', time() + 14 * DAY_IN_SECONDS ),
 			'status'           => 'IssuedInvoice',
-			'orderReference'   => 'VO-' . ( self::parent( $order ) ? self::parent( $order )->get_order_number() : $order->get_order_number() ) . '-SV',
+			'orderReference'   => self::ef_reference( $order ),
 			'Items'            => $items,
 		);
 		// Odběratel = S&V STOCK. Pokud je v adresáři Eurofaktury (podle IČO), napojí se na partnera –
@@ -1025,6 +1025,15 @@ class ZG_B2B_SV_Stock {
 	 *
 	 * @return string|WP_Error  Číslo objednávky v Eurofaktuře.
 	 */
+	/** Číslo objednávky lihovin v dokladech; starší (číslo = ID) „VO-<původní objednávka>-SV“. */
+	private static function ef_reference( WC_Order $order ) {
+		$ref = ZG_B2B_EF_Documents::order_reference( $order );
+		if ( 0 !== strpos( $ref, 'VO-' ) ) {
+			return $ref;
+		}
+		return 'VO-' . ( self::parent( $order ) ? self::parent( $order )->get_order_number() : $order->get_order_number() ) . '-SV';
+	}
+
 	/** Číslo z modulu Číslování objednávek (Bombora Manager), pokud objednávka ještě žádné nemá. */
 	private static function assign_number( WC_Order $order ) {
 		if ( class_exists( 'Bombora\\Manager\\Order_Numbers' ) && \Bombora\Manager\Order_Numbers::enabled() && '' === (string) $order->get_meta( '_bombora_order_number' ) ) {
@@ -1152,7 +1161,7 @@ class ZG_B2B_SV_Stock {
 
 	/**
 	 * Původní objednávka (zboží Bombora) jako objednávka přijatá v Eurofaktuře – odběratel = zákazník,
-	 * číslo objednávky „VO-…“ (stejné jako u proformy, faktura vystavená z ní se pak spáruje).
+	 * číslo objednávky stejné jako u proformy (faktura vystavená z ní se pak spáruje).
 	 * Existuje-li už, aktualizují se položky (po rozdělení bez lihovin). Faktura se nevystavuje.
 	 *
 	 * @return string|WP_Error  Číslo objednávky v Eurofaktuře.
@@ -1506,7 +1515,7 @@ class ZG_B2B_SV_Stock {
 			'baliky'                => $baliky,
 			'pocet_kusu'            => $count,
 			'kontrola_veku'         => 'yes' === zg_b2b_opt( 'sv_msg_age' ) ? 1 : 0,
-			'kod_zasilky'           => 'VO-' . $order->get_order_number(),
+			'kod_zasilky'           => ZG_B2B_EF_Documents::order_reference( $order ),
 		);
 		$body = apply_filters( 'zg_b2b_sv_messenger_body', $body, $order );
 		$res  = self::msg_post( 'JSON/importParcel', $body );

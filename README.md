@@ -45,16 +45,16 @@ Upravte proměnné v `assets/css/zg-b2b.css` (`--zg-b2b-primary` atd.) nebo je p
 5. Testovací objednávka → zkontrolujte proformu v Eurofaktuře (částky, DIČ, položky) a log `zg-b2b-eurofaktura`.
 
 Průběh:
-- Objednávka → proforma v Eurofaktuře (`SalesQuoteCreate`, reference `VO-číslo objednávky`) → stav „Čeká na vyřízení“, e-mail s PDF proformy v příloze a platebními údaji.
+- Objednávka → proforma v Eurofaktuře (`SalesQuoteCreate`, reference = číslo objednávky) → stav „Čeká na vyřízení“, e-mail s PDF proformy v příloze a platebními údaji.
 - Proforma ke stažení na děkovací stránce a v Můj účet → Objednávky.
-- Platbu spárujete a fakturu vystavíte v Eurofaktuře (z proformy). Plugin každou hodinu hledá fakturu odběratele (shoda podle čísla proformy / `VO-…`, jinak jediná faktura se stejnou částkou), uloží ji, v Můj účet nahradí proformu a objednávku přepne na „Zpracovává se“ (e-mail s fakturou v příloze).
+- Platbu spárujete a fakturu vystavíte v Eurofaktuře (z proformy). Plugin každou hodinu hledá fakturu odběratele (shoda podle čísla proformy / objednávky, jinak jediná faktura se stejnou částkou), uloží ji, v Můj účet nahradí proformu a objednávku přepne na „Zpracovává se“ (e-mail s fakturou v příloze).
 - Panel **Eurofaktura** v detailu objednávky: vytvořit proformu znovu, hledat fakturu, obnovit PDF, zadat čísla ručně.
 - Při chybě API: 5 opakování s odstupem, poté e-mail na adresu z nastavení.
 
 Ověřit při prvním testu (API dokumentace Eurofaktury není celá veřejná):
 - že `SalesQuote` je ve vaší Eurofaktuře doklad „nabídka / proforma“ a stav `Issued` dává číslo,
 - názvy polí DIČ/IČO odběratele (nastavení „Pole odběratele“),
-- že se reference `VO-…` přenáší z proformy na fakturu (jinak párování podle částky / ručně),
+- že se číslo objednávky přenáší z proformy na fakturu (jinak párování podle částky / ručně),
 - variabilní symbol na PDF proformy vs. nastavení VS v platební metodě.
 
 ## Doručovací adresy (pobočky) – v1.5
