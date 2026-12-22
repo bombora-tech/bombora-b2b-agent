@@ -1,14 +1,66 @@
 # Changelog
 
-## [1.32.0] - 2026-12-02
+## [1.38.0] - 2026-12-22
 
 ### Přidáno
 - Messenger: u dobírky se posílá `variabilni_symbol` (pod ním Messenger pošle vybranou dobírku). Zdroj v nastavení „Messenger – variabilní symbol“: číslo objednávky (výchozí), číslo faktury S&V pro zákazníka, nebo faktury Bombora → S&V; jen číslice, max. 10, bez faktury číslo objednávky. Před objednáním jde VS v objednávce ručně upravit; objednaná zásilka ukazuje použitý VS a poznámka ho uvádí.
+- S&V STOCK / Messenger: výsledek akce (objednání Messengeru, zadat přepravu znovu, e-mail skladu, hledání faktury, nahrání faktury, štítky, rozdělení…) se po přesměrování ukáže nahoře v objednávce jako výrazné hlášení – zelené ✔ při úspěchu, červené ✖ s důvodem chyby (z poznámek objednávky přidaných během akce).
 
-## [1.31.0] - 2026-12-02
+## [1.37.0] - 2026-12-22
+
+### Změněno
+- Jedno číslo objednávky všude: objednávky očíslované v Bombora → Číslování objednávek mají v Eurofaktuře (reference proformy, objednávky přijaté i dokladů S&V STOCK) a u Messengeru stejné číslo jako v e-shopu, bez „VO-“ a „-SV“. Starší objednávky (číslo = ID) zůstávají beze změny.
+- Faktury k dříve vystaveným proformám se dál párují i podle původní reference „VO-…“.
+
+## [1.36.0] - 2026-12-03
 
 ### Přidáno
-- S&V STOCK / Messenger: výsledek akce (objednání Messengeru, zadat přepravu znovu, e-mail skladu, hledání faktury, nahrání faktury, štítky, rozdělení…) se po přesměrování ukáže nahoře v objednávce jako výrazné hlášení – zelené ✔ při úspěchu, červené ✖ s důvodem chyby (z poznámek objednávky přidaných během akce).
+- **Na webu jen zboží skladem** (záložka Sklad, výchozí zapnuto): výpisy, kategorie, vyhledávání, smyčky Bricks a související produkty zobrazují jen produkty se stavem „Skladem“; předobjednávky („Na objednávku“) a vyprodané zboží se skryjí a nejdou vložit do košíku. Platí pro celý sortiment, nejen pro zboží z Eurofaktury.
+- Jednorázově po aktualizaci + tlačítko „Zrušit všechny předobjednávky“: všem produktům a variantám vypne „objednávky do vyprodání“, produkty bez správy skladu se stavem „Na objednávku“ přepne na „Není skladem“.
+
+## [1.35.0] - 2026-12-03
+
+### Změněno
+- Sklad z Eurofaktury: objednávka nad stav (předobjednávka / „na cestě“) je vypnutá i u zboží z Flash Services – na webu se zobrazuje a lze objednat jen zboží skladem, jako dříve. Po aktualizaci se nastavení jednorázově přepne a hned proběhne synchronizace, která produktům vrátí „Nepovolit objednávky do vyprodání“ (zboží s 0 ks = Není skladem). Volbu lze v nastavení znovu zapnout.
+- Zobrazení „Skladem N ks“ u zboží z Flash Services zůstává.
+
+## [1.34.0] - 2026-12-03
+
+### Přidáno
+- Sklad z Eurofaktury: u zboží z Flash Services se zobrazuje skutečné množství skladem („Skladem 30 ks“ / „In stock: 30 pcs“, text v nastavení, `%d` = počet). Při 0 ks „Na cestě“.
+- Zboží z Flash Services s povolenou objednávkou nad stav je vždy objednatelné (`woocommerce_product_is_in_stock`, priorita 999) – přebije i pravidlo „méně než celý karton = není skladem“. Lihoviny se nemění.
+
+## [1.33.0] - 2026-12-03
+
+### Přidáno
+- Sklad z Eurofaktury – **objednávka nad stav skladu (zboží na cestě)**: synchronizace nastaví u ostatního zboží (Flash Services) „Povolit objednávky do vyprodání“ = Povolit, ale upozornit; u lihovin (DS Kladno) zakázat. Obojí lze přepnout v nastavení.
+- Zákazník vidí upozornění (text CZ/EN v nastavení): dostupnost „Na cestě“ při 0 ks, hláška po přidání do košíku („X ks na cestě…“), u položky v košíku „Skladem N ks, M ks na cestě“, souhrn v košíku a pokladně; v objednávce a e-mailu položka „Na cestě (ks)“.
+- Náhled: sloupec „Nad stav“ a poznámka „povolit / zakázat objednávku nad stav“.
+
+## [1.32.0] - 2026-12-03
+
+### Změněno
+- Sklad z Eurofaktury: výběr skladů zaškrtávátky ze seznamu skladů, které vrací Eurofaktura (+ ruční doplnění kódu). Zvlášť „Sklady lihovin“ a „Sklady ostatního zboží“; více vybraných skladů se sčítá. Nezaškrtnuté sklady (např. VINISTO) se úplně ignorují. Sklad může být jen v jedné skupině (lihoviny mají přednost).
+- Dříve uložené kódy (text) se převezmou automaticky.
+- Náhled: u každého skladu Eurofaktury je uvedeno, zda se použije (lihoviny / ostatní) nebo ignoruje; sloupec „Jiné sklady“ odstraněn.
+
+## [1.31.1] - 2026-12-03
+
+### Opraveno
+- Sklad z Eurofaktury: odpověď `WarehouseGetArticleStockQuantity` se čte tolerantně – záznamy `StockQuantityInfo` kdekoli v odpovědi, i jako jediný objekt nebo s XML atributy (`@productCode`, `@attributes`). Dřív mohla skončit chybou „Eurofaktura nevrátila žádné skladové artikly“.
+- Prázdný souhrnný seznam artiklů už synchronizaci nezastaví – použijí se artikly ze stavu po skladech (varování v logu).
+- Když odpověď neobsahuje žádné artikly, uloží se zkrácená surová odpověď do logu `zg-b2b-sklad` a zobrazí se pod chybou v Náhledu.
+
+## [1.31.0] - 2026-12-03
+
+### Přidáno
+- Modul **Sklad z Eurofaktury (dva sklady)** – nová záložka „Sklad“. Stav se načítá přes Eurofaktura API (`WarehouseGetArticleStockQuantity`) po skladech a každý produkt dostane množství jen ze svého skladu: kategorie lihovin (výchozí = kategorie z modulu S&V) ze skladu lihovin (DS Kladno), vše ostatní z hlavního skladu (Flash Services). Zásoba lihovin ve Flash Services se ignoruje.
+- Párování SKU = kód artiklu; produkty, které Eurofaktura nezná (sady, balíčky), se nemění. Záporný stav = 0.
+- Volba množství: Dostupné (skladem − rezervace, výchozí) / Skladem. Interval 5–60 min (Action Scheduler).
+- Produktům nalezeným v Eurofaktuře se zapne správa skladu (brandy a čača s ručním „Skladem“) – lze vypnout.
+- U produktu / varianty: Zásoby → „Sklad v Eurofaktuře“ (automaticky / sklad lihovin / hlavní sklad / nesynchronizovat).
+- Nástroje: „Náhled (nic nezapíše)“ s tabulkou stavů po skladech a kódy skladů z Eurofaktury, „Synchronizovat nyní“, log `zg-b2b-sklad`.
+- Pojistky: při chybě API, prázdné odpovědi nebo kódu skladu, který Eurofaktura nevrátila, se nic nezapisuje (sortiment se nikdy omylem nevynuluje). Nouzové vypnutí `ZG_B2B_STK_DISABLE`.
 
 ## [1.30.0] - 2026-12-02
 
