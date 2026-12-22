@@ -175,8 +175,22 @@ class ZG_B2B_EF_Documents {
 		return apply_filters( 'zg_b2b_ef_quote_params', $params, $order );
 	}
 
+	/** Číslo objednávky v dokladech a zásilkách: z modulu Číslování objednávek beze změny, starší (ID) s „VO-“. */
 	public static function order_reference( $order ) {
-		return 'VO-' . $order->get_order_number();
+		$number = (string) $order->get_order_number();
+		return self::has_own_number( $order ) ? $number : 'VO-' . $number;
+	}
+
+	/** Reference, pod kterými může doklad v Eurofaktuře být (do verze 1.36 vždy „VO-…“). */
+	public static function order_references( $order ) {
+		return array_values( array_unique( array( self::order_reference( $order ), 'VO-' . $order->get_order_number() ) ) );
+	}
+
+	private static function has_own_number( $order ) {
+		$own = is_callable( array( '\\Bombora\\Manager\\Order_Numbers', 'own_number' ) )
+			? \Bombora\Manager\Order_Numbers::own_number( $order )
+			: (string) $order->get_meta( '_bombora_order_number' );
+		return '' !== $own && $own === (string) $order->get_order_number();
 	}
 
 	/**
@@ -632,7 +646,7 @@ class ZG_B2B_EF_Documents {
 
 	/**
 	 * Hledá fakturu vystavenou z proformy: výpis faktur odběratele od data proformy,
-	 * shoda podle čísla proformy nebo reference „VO-číslo objednávky“; jako záloha
+	 * shoda podle čísla proformy nebo čísla objednávky (dříve „VO-…“); jako záloha
 	 * jediná faktura odběratele se stejnou částkou a měnou.
 	 */
 	public static function find_invoice( WC_Order $order ) {
@@ -667,7 +681,7 @@ class ZG_B2B_EF_Documents {
 				}
 			)
 		);
-		$needles = array( $pnum, self::order_reference( $order ) );
+		$needles = array_merge( array( $pnum ), self::order_references( $order ) );
 		$match   = null;
 		$how     = '';
 

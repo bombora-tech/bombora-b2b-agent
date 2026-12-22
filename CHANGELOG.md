@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.37.0] - 2026-12-22
+
+### Změněno
+- Jedno číslo objednávky všude: objednávky očíslované v Bombora → Číslování objednávek mají v Eurofaktuře (reference proformy, objednávky přijaté i dokladů S&V STOCK) a u Messengeru stejné číslo jako v e-shopu, bez „VO-“ a „-SV“. Starší objednávky (číslo = ID) zůstávají beze změny.
+- Faktury k dříve vystaveným proformám se dál párují i podle původní reference „VO-…“.
+
 ## [1.36.0] - 2026-12-03
 
 ### Přidáno
